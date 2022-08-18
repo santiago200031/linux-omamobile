@@ -8,11 +8,19 @@
 
 #include <linux/reset-controller.h>
 
+struct qcom_reset_ops {
+	int (*reset)(void *priv);
+	int (*assert)(void *priv);
+	int (*deassert)(void *priv);
+};
+
 struct qcom_reset_map {
 	unsigned int reg;
 	u8 bit;
 	u16 udelay;
 	u32 bitmask;
+	const struct qcom_reset_ops *ops;
+	void *priv;
 };
 
 struct regmap;

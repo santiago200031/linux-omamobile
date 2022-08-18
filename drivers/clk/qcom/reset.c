@@ -14,9 +14,20 @@
 static int qcom_reset(struct reset_controller_dev *rcdev, unsigned long id)
 {
 	struct qcom_reset_controller *rst = to_qcom_reset_controller(rcdev);
+	const struct qcom_reset_map *map = &rst->reset_map[id];
+
+	if (map->ops && map->ops->reset)
+		return map->ops->reset(map->priv);
+
+	/*
+	 * If custom ops is implemented but just not this callback, return
+	 * error
+	 */
+	if (map->ops)
+		return -EOPNOTSUPP;
 
 	rcdev->ops->assert(rcdev, id);
-	fsleep(rst->reset_map[id].udelay ?: 1); /* use 1 us as default */
+	fsleep(map->udelay ?: 1); /* use 1 us as default */
 
 	rcdev->ops->deassert(rcdev, id);
 	return 0;
@@ -31,6 +42,18 @@ static int qcom_reset_set_assert(struct reset_controller_dev *rcdev,
 
 	rst = to_qcom_reset_controller(rcdev);
 	map = &rst->reset_map[id];
+
+	if (map->ops && (assert ? map->ops->assert : map->ops->deassert))
+		return assert ? map->ops->assert(map->priv) :
+				map->ops->deassert(map->priv);
+
+	/*
+	 * If custom ops is implemented but just not this callback, return
+	 * error
+	 */
+	if (map->ops)
+		return -EOPNOTSUPP;
+
 	mask = map->bitmask ? map->bitmask : BIT(map->bit);
 
 	regmap_update_bits(rst->regmap, map->reg, mask, assert ? mask : 0);
