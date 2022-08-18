@@ -101,7 +101,8 @@ static int gdsc_hwctrl(struct gdsc *sc, bool en)
 	return regmap_update_bits(sc->regmap, sc->gdscr, HW_CONTROL_MASK, val);
 }
 
-static int gdsc_poll_status(struct gdsc *sc, enum gdsc_status status)
+static int gdsc_poll_status(struct gdsc *sc, enum gdsc_status status,
+		s64 timeout_us, unsigned int interval_ms)
 {
 	ktime_t start;
 	int ret;
@@ -113,7 +114,9 @@ static int gdsc_poll_status(struct gdsc *sc, enum gdsc_status status)
 			return ret;
 		if (ret)
 			return 0;
-	} while (ktime_us_delta(ktime_get(), start) < STATUS_POLL_TIMEOUT_US);
+		if (interval_ms)
+			msleep(interval_ms);
+	} while (ktime_us_delta(ktime_get(), start) < timeout_us);
 
 	ret = gdsc_check_status(sc, status);
 	if (ret < 0)
@@ -188,7 +191,7 @@ static int gdsc_toggle_logic(struct gdsc *sc, enum gdsc_status status,
 		udelay(1);
 	}
 
-	ret = gdsc_poll_status(sc, status);
+	ret = gdsc_poll_status(sc, status, STATUS_POLL_TIMEOUT_US, 0);
 	WARN(ret, "%s status stuck at 'o%s'", sc->pd.name, status ? "ff" : "n");
 
 	if (!ret && status == GDSC_OFF) {
@@ -361,7 +364,7 @@ static int gdsc_disable(struct generic_pm_domain *domain)
 		 */
 		udelay(1);
 
-		ret = gdsc_poll_status(sc, GDSC_ON);
+		ret = gdsc_poll_status(sc, GDSC_ON, STATUS_POLL_TIMEOUT_US, 0);
 		if (ret)
 			return ret;
 	}
@@ -411,7 +414,7 @@ static int gdsc_set_hwmode(struct generic_pm_domain *domain, struct device *dev,
 	 * again, hence we need to poll for GDSC to complete the power up.
 	 */
 	if (!mode)
-		return gdsc_poll_status(sc, GDSC_ON);
+		return gdsc_poll_status(sc, GDSC_ON, STATUS_POLL_TIMEOUT_US, 0);
 
 	return 0;
 }
@@ -747,3 +750,14 @@ int gdsc_gx_disable(struct generic_pm_domain *domain)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(gdsc_gx_disable);
+
+int gdsc_wait_for_collapse(void *priv)
+{
+	struct gdsc *sc = priv;
+	int ret;
+
+	ret = gdsc_poll_status(sc, GDSC_OFF, 500000, 5);
+	WARN(ret, "%s status stuck at 'on'", sc->pd.name);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(gdsc_wait_for_collapse);
