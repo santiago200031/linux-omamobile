@@ -26,6 +26,7 @@
 #define GPUCC_GPU_CC_GMU_BCR			3
 #define GPUCC_GPU_CC_GX_BCR			4
 #define GPUCC_GPU_CC_XO_BCR			5
+#define GPU_CX_COLLAPSE				6
 
 /* GPU_CC GDSCRs */
 #define GPU_CX_GDSC				0
