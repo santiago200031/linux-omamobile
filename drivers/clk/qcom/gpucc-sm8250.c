@@ -262,6 +262,10 @@ static struct clk_regmap *gpu_cc_sm8250_clocks[] = {
 	[GPU_CC_HLOS1_VOTE_GPU_SMMU_CLK] = &gpu_cc_hlos1_vote_gpu_smmu_clk.clkr,
 };
 
+static const struct qcom_reset_ops gpu_cx_gdsc_reset_ops = {
+	.reset = gdsc_wait_for_collapse,
+};
+
 static const struct qcom_reset_map gpu_cc_sm8250_resets[] = {
 	[GPUCC_GPU_CC_ACD_BCR] = { 0x1160 },
 	[GPUCC_GPU_CC_CX_BCR] = { 0x1068 },
@@ -269,6 +273,7 @@ static const struct qcom_reset_map gpu_cc_sm8250_resets[] = {
 	[GPUCC_GPU_CC_GMU_BCR] = { 0x111c },
 	[GPUCC_GPU_CC_GX_BCR] = { 0x1008 },
 	[GPUCC_GPU_CC_XO_BCR] = { 0x1000 },
+	[GPU_CX_COLLAPSE] = { .ops = &gpu_cx_gdsc_reset_ops, .priv = &gpu_cx_gdsc },
 };
 
 static struct gdsc *gpu_cc_sm8250_gdscs[] = {
