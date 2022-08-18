@@ -15,6 +15,7 @@
 
 #include <linux/string_helpers.h>
 #include <linux/devcoredump.h>
+#include <linux/reset.h>
 #include <linux/sched/task.h>
 #include <linux/sched/mm.h>
 #include <linux/utsname.h>
@@ -965,6 +966,13 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	DBG("gpu_cx: %p", gpu->gpu_cx);
 	if (IS_ERR(gpu->gpu_cx))
 		gpu->gpu_cx = NULL;
+
+	gpu->cx_collapse = devm_reset_control_get_optional_exclusive(&pdev->dev,
+			"cx_collapse");
+	if (IS_ERR(gpu->cx_collapse)) {
+		ret = PTR_ERR(gpu->cx_collapse);
+		goto fail;
+	}
 
 	platform_set_drvdata(pdev, &gpu->adreno_smmu);
 
