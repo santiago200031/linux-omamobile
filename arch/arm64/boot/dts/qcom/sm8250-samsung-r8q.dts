@@ -11,13 +11,23 @@
 	chassis-type = "handset";
 	qcom,msm-id = <0x164 0x20001>;
 	qcom,board-id = <0x08 0x06>;
+
+	tsp_ldo_en: tsp-ldo-en-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "tsp_ldo_en";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		gpios = <&tlmm 92 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
 };
 
 &tlmm {
 	ts_int_default: ts-int-default-state {
 		pins = "gpio15";
 		function = "gpio";
-		bias-pull-up;
+		bias-disable;
 		input-enable;
 	};
 };
@@ -35,9 +45,21 @@
 		pinctrl-0 = <&ts_int_default>;
 		touchscreen-size-x = <1080>;
 		touchscreen-size-y = <2400>;
-		avdd-supply = <&vreg_l17a_3p0>;
+		avdd-supply = <&tsp_ldo_en>;
 		vdd-supply = <&vreg_l12a_1p8>;
 	};
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/a650_zap.mbn";
 };
 
 &adsp {
