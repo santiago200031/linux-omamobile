@@ -2,12 +2,42 @@
 
 /dts-v1/;
 
+#include <dt-bindings/interrupt-controller/irq.h>
 #include "sm8250-samsung-common.dtsi"
 
 / {
 	model = "Samsung Galaxy S20 FE";
-	compatible = "samsung,r8q", "qcom,sm8250";
+	compatible = "samsung,r8q", "qcom,sm8250", "qcom,kona-mtp", "qcom,kona", "qcom,mtp";
 	chassis-type = "handset";
+	qcom,msm-id = <0x164 0x20001>;
+	qcom,board-id = <0x08 0x06>;
+};
+
+&tlmm {
+	ts_int_default: ts-int-default-state {
+		pins = "gpio15";
+		function = "gpio";
+		bias-pull-up;
+		input-enable;
+	};
+};
+
+&i2c5 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@49 {
+		compatible = "st,stmfts5";
+		reg = <0x49>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <15 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_default>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+		avdd-supply = <&vreg_l17a_3p0>;
+		vdd-supply = <&vreg_l12a_1p8>;
+	};
 };
 
 &adsp {
