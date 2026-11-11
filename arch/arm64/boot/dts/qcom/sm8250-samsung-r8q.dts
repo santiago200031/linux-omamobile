@@ -32,6 +32,14 @@
 	};
 };
 
+&gpi_dma0 {
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
 &i2c5 {
 	clock-frequency = <400000>;
 	status = "okay";
@@ -50,29 +58,4 @@
 	};
 };
 
-&gmu {
-	status = "okay";
-};
 
-&gpu {
-	status = "okay";
-};
-
-&gpu_zap_shader {
-	firmware-name = "qcom/a650_zap.mbn";
-};
-
-&adsp {
-	firmware-name = "qcom/sm8250/Samsung/r8q/adsp.mbn";
-	status = "okay";
-};
-
-&cdsp {
-	firmware-name = "qcom/sm8250/Samsung/r8q/cdsp.mbn";
-	status = "okay";
-};
-
-&slpi {
-	firmware-name = "qcom/sm8250/Samsung/r8q/slpi.mbn";
-	status = "okay";
-};
