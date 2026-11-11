@@ -12,14 +12,14 @@
 	qcom,msm-id = <0x164 0x20001>;
 	qcom,board-id = <0x08 0x06>;
 
-	tsp_ldo_en: tsp-ldo-en-regulator {
+	vreg_tsp_3p0: regulator-tsp-3p0 {
 		compatible = "regulator-fixed";
 		regulator-name = "tsp_ldo_en";
 		regulator-min-microvolt = <3000000>;
 		regulator-max-microvolt = <3000000>;
-		gpios = <&tlmm 92 GPIO_ACTIVE_HIGH>;
+		gpio = <&tlmm 92 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
-		regulator-boot-on;
+		regulator-always-on;
 	};
 };
 
@@ -41,21 +41,17 @@
 };
 
 &i2c5 {
-	clock-frequency = <400000>;
+	clock-frequency = <100000>;
 	status = "okay";
 
 	touchscreen@49 {
-		compatible = "st,stmfts5";
+		compatible = "samsung,fts5cu56a";
 		reg = <0x49>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <15 IRQ_TYPE_LEVEL_LOW>;
+		avdd-supply = <&vreg_tsp_3p0>;
+		vdd-supply = <&vreg_tsp_3p0>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&ts_int_default>;
-		touchscreen-size-x = <1080>;
-		touchscreen-size-y = <2400>;
-		avdd-supply = <&tsp_ldo_en>;
-		vdd-supply = <&vreg_l12a_1p8>;
 	};
 };
-
-

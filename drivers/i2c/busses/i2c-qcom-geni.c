@@ -163,6 +163,10 @@ static const struct geni_i2c_err_log gi2c_log[] = {
 	[GENI_TIMEOUT] = {-ETIMEDOUT, "I2C TXN timed out"},
 };
 
+static bool r8q_force_fifo = true;
+module_param(r8q_force_fifo, bool, 0644);
+MODULE_PARM_DESC(r8q_force_fifo, "r8q: ignore FIFO_IF_DISABLE and force FIFO/SE-DMA mode");
+
 struct geni_i2c_clk_fld {
 	u32	clk_freq_out;
 	u8	clk_div;
@@ -522,7 +526,7 @@ static int geni_i2c_rx_one_msg(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
 	size_t len = msg->len;
 	struct i2c_msg *cur;
 
-	dma_buf = gi2c->no_dma ? NULL : i2c_get_dma_safe_msg_buf(msg, 32);
+	dma_buf = gi2c->no_dma ? NULL : i2c_get_dma_safe_msg_buf(msg, r8q_force_fifo ? 1 : 32);
 	if (dma_buf)
 		geni_se_select_mode(se, GENI_SE_DMA);
 	else
@@ -561,7 +565,7 @@ static int geni_i2c_tx_one_msg(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
 	size_t len = msg->len;
 	struct i2c_msg *cur;
 
-	dma_buf = gi2c->no_dma ? NULL : i2c_get_dma_safe_msg_buf(msg, 32);
+	dma_buf = gi2c->no_dma ? NULL : i2c_get_dma_safe_msg_buf(msg, r8q_force_fifo ? 1 : 32);
 	if (dma_buf)
 		geni_se_select_mode(se, GENI_SE_DMA);
 	else
@@ -1091,7 +1095,7 @@ static int geni_i2c_init(struct geni_i2c_dev *gi2c)
 		fifo_disable = false;
 		gi2c->no_dma = true;
 	} else {
-		fifo_disable = readl_relaxed(gi2c->se.base + GENI_IF_DISABLE_RO) & FIFO_IF_DISABLE;
+		fifo_disable = r8q_force_fifo ? false : (readl_relaxed(gi2c->se.base + GENI_IF_DISABLE_RO) & FIFO_IF_DISABLE);
 	}
 
 	if (fifo_disable) {
