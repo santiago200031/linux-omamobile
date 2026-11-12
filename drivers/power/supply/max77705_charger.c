@@ -641,7 +641,7 @@ static int max77705_charger_probe(struct i2c_client *i2c)
 		return PTR_ERR(chg->psy_chg);
 
 	ret = devm_regmap_add_irq_chip(chg->dev, chg->regmap, i2c->irq,
-					IRQF_ONESHOT, 0,
+					IRQF_ONESHOT | IRQF_SHARED, 0,
 					chip_desc, &irq_data);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to add irq chip\n");
