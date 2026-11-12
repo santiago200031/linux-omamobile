@@ -12,6 +12,17 @@
 	qcom,msm-id = <0x164 0x20001>;
 	qcom,board-id = <0x08 0x06>;
 
+	aliases {
+		serial0 = &uart6;
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <4500000>;
+		voltage-max-design-microvolt = <4400000>;
+		voltage-min-design-microvolt = <3400000>;
+	};
+
 	vreg_tsp_3p0: regulator-tsp-3p0 {
 		compatible = "regulator-fixed";
 		regulator-name = "tsp_ldo_en";
@@ -114,11 +125,51 @@
 };
 
 &adreno_smmu {
-	status = "disabled";
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8250/samsung/r8q/a650_zap.mbn";
 };
 
 &qupv3_id_0 {
 	status = "okay";
+};
+
+&i2c0 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	pmic@66 {
+		compatible = "maxim,max77705";
+		reg = <0x66>;
+		interrupt-parent = <&pm8150l_gpios>;
+		interrupts = <11 IRQ_TYPE_LEVEL_LOW>;
+		#interrupt-cells = <1>;
+		interrupt-controller;
+		pinctrl-names = "default";
+		pinctrl-0 = <&chg_int_default>;
+	};
+
+	charger@69 {
+		compatible = "maxim,max77705-charger";
+		reg = <0x69>;
+		monitored-battery = <&battery>;
+	};
+};
+
+&pm8150l_gpios {
+	chg_int_default: chg-int-default-state {
+		pins = "gpio11";
+		function = "normal";
+		power-source = <0>;
+		input-enable;
+		bias-pull-up;
+	};
 };
 
 &i2c5 {
@@ -172,7 +223,7 @@
 	status = "okay";
 };
 
-&uart17 {
+&uart6 {
 	status = "okay";
 
 	bluetooth {
