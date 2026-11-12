@@ -31,6 +31,7 @@
 		gpio = <&tlmm 92 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		regulator-always-on;
+		regulator-boot-on;
 	};
 
 	vreg_cs35l41: regulator-cs35l41 {
@@ -127,10 +128,6 @@
 };
 
 &gpi_dma0 {
-	status = "okay";
-};
-
-&adreno_smmu {
 	status = "okay";
 };
 
