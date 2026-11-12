@@ -6495,7 +6495,19 @@ static bool ufshcd_wb_curr_buff_threshold_check(struct ufs_hba *hba,
 					      QUERY_ATTR_IDN_CURR_WB_BUFF_SIZE,
 					      index, 0, &cur_buf);
 	if (ret) {
-		dev_err(hba->dev, "%s: dCurWriteBoosterBufferSize read failed %d\n",
+		/*
+		 * A device can advertise WriteBooster and user-space-preserved
+		 * mode yet reject this attribute: the Galaxy S20 FE's UFS
+		 * answers every read of idn 31 with "unexpected response in
+		 * Query RSP: fd". Runtime suspend asks this question on every
+		 * entry, so leaving WriteBooster on floods the console (and
+		 * the serial console) every couple of seconds. Stop asking:
+		 * a device that cannot report its current buffer size cannot
+		 * be flushed by threshold anyway.
+		 */
+		hba->caps &= ~UFSHCD_CAP_WB_EN;
+		dev_warn_once(hba->dev,
+			"%s: dCurWriteBoosterBufferSize read failed %d, disabling WriteBooster\n",
 			__func__, ret);
 		return false;
 	}
