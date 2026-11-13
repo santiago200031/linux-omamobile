@@ -2190,6 +2190,10 @@ static int gpi_probe(struct platform_device *pdev)
 	}
 
 	ee_offset = (uintptr_t)device_get_match_data(gpi_dev->dev);
+	if (!ee_offset && gpi_dev->res &&
+	    of_device_is_compatible(gpi_dev->dev->of_node, "qcom,sm8250-gpi-dma") &&
+	    gpi_dev->res->start == 0x900000)
+		ee_offset = 0x1000;
 	gpi_dev->ee_base = gpi_dev->ee_base - ee_offset;
 
 	gpi_dev->ev_factor = EV_FACTOR;
