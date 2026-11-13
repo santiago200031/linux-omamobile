@@ -282,7 +282,7 @@
 		maxim,rsns-microohm = <5000>;
 		interrupt-parent = <&max77705>;
 		interrupts = <2>;
-		status = "disabled";
+		status = "okay";
 	};
 };
 
