@@ -6495,8 +6495,15 @@ static bool ufshcd_wb_curr_buff_threshold_check(struct ufs_hba *hba,
 					      QUERY_ATTR_IDN_CURR_WB_BUFF_SIZE,
 					      index, 0, &cur_buf);
 	if (ret) {
-		dev_err(hba->dev, "%s: dCurWriteBoosterBufferSize read failed %d\n",
-			__func__, ret);
+		if (ret == -EINVAL) {
+			dev_warn(hba->dev,
+				 "%s: dCurWriteBoosterBufferSize read failed %d, disabling WriteBooster\n",
+				 __func__, ret);
+			hba->caps &= ~UFSHCD_CAP_WB_EN;
+		} else {
+			dev_err(hba->dev, "%s: dCurWriteBoosterBufferSize read failed %d\n",
+				__func__, ret);
+		}
 		return false;
 	}
 
