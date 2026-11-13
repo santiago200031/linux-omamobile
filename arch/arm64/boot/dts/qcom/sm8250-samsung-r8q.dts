@@ -406,7 +406,10 @@
 &sdhc_2 {
 	status = "okay";
 
-	cd-gpios = <&tlmm 77 GPIO_ACTIVE_HIGH>;
+	/* Match stock DT (no SMMU on sdhci@8804000); SID 0x4a0 hangs on first ADMA */
+	/delete-property/ iommus;
+
+	cd-gpios = <&tlmm 77 GPIO_ACTIVE_LOW>;
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&sdc2_default_state &sdc2_card_det_n>;
 	pinctrl-1 = <&sdc2_sleep_state &sdc2_card_det_n>;
