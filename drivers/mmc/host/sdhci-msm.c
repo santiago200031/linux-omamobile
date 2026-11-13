@@ -2599,7 +2599,17 @@ static inline void sdhci_msm_get_of_property(struct platform_device *pdev,
 
 	of_property_read_u32(node, "qcom,dll-config", &msm_host->dll_config);
 
-	if (of_device_is_compatible(node, "qcom,msm8916-sdhci"))
+	/*
+	 * On SDM845 and earlier platforms, the ADMA engine cannot
+	 * process descriptors in the address space above the 4GB boundary.
+	 * Use 32-bit DMA to avoid this issue.
+	 *
+	 * The SM8250 core shows the same limitation: with 64-bit ADMA
+	 * enabled, its descriptor table lands above 4GB and the ADMA
+	 * descriptor fetches fail, aborting SD card initialisation.
+	 */
+	if (of_device_is_compatible(node, "qcom,msm8916-sdhci") ||
+	    of_device_is_compatible(node, "qcom,sm8250-sdhci"))
 		host->quirks2 |= SDHCI_QUIRK2_BROKEN_64_BIT_DMA;
 }
 
