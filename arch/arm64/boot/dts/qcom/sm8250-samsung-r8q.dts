@@ -82,12 +82,6 @@
 		};
 	};
 
-	vreg_cs35l41: regulator-cs35l41 {
-		compatible = "regulator-fixed";
-		regulator-name = "cs35l41_dummy";
-		regulator-always-on;
-	};
-
 	vreg_tsp_3p0: regulator-tsp-3p0 {
 		compatible = "regulator-fixed";
 		regulator-name = "tsp_ldo_en";
@@ -98,18 +92,6 @@
 		regulator-always-on;
 		regulator-boot-on;
 	};
-
-	reserved-memory {
-		uh-heap@b0400000 {
-			reg = <0x0 0xb0400000 0x0 0x1400000>;
-			no-map;
-		};
-	};
-};
-
-&adsp {
-	firmware-name = "qcom/sm8250/Samsung/r8q/adsp.mbn";
-	status = "okay";
 };
 
 &apps_rsc {
@@ -168,11 +150,6 @@
 	};
 };
 
-&cdsp {
-	firmware-name = "qcom/sm8250/Samsung/r8q/cdsp.mbn";
-	status = "okay";
-};
-
 &gmu {
 	status = "okay";
 };
@@ -181,7 +158,7 @@
 	status = "okay";
 };
 
-&gpi_dma1 {
+&gpi_dma2 {
 	status = "okay";
 };
 
@@ -243,41 +220,6 @@
 	};
 };
 
-&i2c11 {
-	clock-frequency = <1000000>;
-	status = "okay";
-
-	speaker-amp@40 {
-		compatible = "cirrus,cs35l41";
-		reg = <0x40>;
-		interrupt-parent = <&tlmm>;
-		interrupts = <84 IRQ_TYPE_LEVEL_LOW>;
-		reset-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
-		#sound-dai-cells = <1>;
-		VA-supply = <&vreg_cs35l41>;
-		VP-supply = <&vreg_cs35l41>;
-		cirrus,boost-type = <0>;
-		cirrus,boost-peak-milliamp = <4500>;
-		cirrus,boost-ind-nanohenry = <1000>;
-		cirrus,boost-cap-microfarad = <15>;
-	};
-
-	receiver-amp@41 {
-		compatible = "cirrus,cs35l41";
-		reg = <0x41>;
-		interrupt-parent = <&tlmm>;
-		interrupts = <84 IRQ_TYPE_LEVEL_LOW>;
-		reset-gpios = <&tlmm 75 GPIO_ACTIVE_HIGH>;
-		#sound-dai-cells = <1>;
-		VA-supply = <&vreg_cs35l41>;
-		VP-supply = <&vreg_cs35l41>;
-		cirrus,boost-type = <0>;
-		cirrus,boost-peak-milliamp = <4500>;
-		cirrus,boost-ind-nanohenry = <1000>;
-		cirrus,boost-cap-microfarad = <15>;
-	};
-};
-
 &pcie0 {
 	status = "okay";
 };
@@ -324,11 +266,6 @@
 };
 
 &qupv3_id_2 {
-	status = "okay";
-};
-
-&slpi {
-	firmware-name = "qcom/sm8250/Samsung/r8q/slpi.mbn";
 	status = "okay";
 };
 
