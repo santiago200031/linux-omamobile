@@ -147,6 +147,8 @@ void rpmh_rsc_invalidate(struct rsc_drv *drv);
 void rpmh_rsc_write_next_wakeup(struct rsc_drv *drv);
 void rpmh_rsc_dump_state(struct rsc_drv *drv);
 void rpmh_rsc_debug(struct rsc_drv *drv, struct completion *compl);
+void rpmh_rsc_reclaim_timeout(struct rsc_drv *drv,
+			      const struct tcs_request *msg);
 
 void rpmh_tx_done(const struct tcs_request *msg);
 int rpmh_flush(struct rpmh_ctrlr *ctrlr);

@@ -97,6 +97,13 @@ enum {
 #define str_yes_no(b)			((b) ? "yes" : "no")
 
 /*
+ * Same order of magnitude as the completion timeout in rpmh.c: a claim
+ * that still finds no free TCS after this long means the completions are
+ * not coming, and waiting longer cannot help.
+ */
+#define RPMH_TCS_CLAIM_TIMEOUT_MS	10000
+
+/*
  * Here's a high level overview of how all the registers in RPMH work
  * together:
  *
@@ -665,10 +672,35 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 
 	spin_lock_irq(&drv->lock);
 
-	/* Wait forever for a free tcs. It better be there eventually! */
-	wait_event_lock_irq(drv->tcs_wait,
-			    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
-			    drv->lock);
+	/*
+	 * Wait for a free TCS with a timeout. The TCS is only reclaimed
+	 * from the completion interrupt; if the hardware stops completing
+	 * transfers the TCSes leak and an unbounded wait would park this
+	 * CPU on the wait queue forever (sm8250: repeated RCU stalls, a
+	 * CPU answering no NMI, no further error output). Bound the wait
+	 * and fail the request so the caller can report and retry.
+	 *
+	 * The condition assigns tcs_id, so it is still negative after a
+	 * timeout.
+	 */
+	wait_event_lock_irq_timeout(drv->tcs_wait,
+				    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
+				    drv->lock,
+				    msecs_to_jiffies(RPMH_TCS_CLAIM_TIMEOUT_MS));
+	if (tcs_id < 0) {
+		/*
+		 * wait_event_lock_irq_timeout() takes drv->lock back before
+		 * it returns, so drop it here: returning with it held would
+		 * leave a spinlock and IRQs disabled behind us, and every
+		 * later RPMh user would spin on it forever with no output
+		 * (the freeze this bug caused on r8q at ~0.63 s of boot).
+		 */
+		spin_unlock_irq(&drv->lock);
+		dev_warn_ratelimited(drv->dev,
+				     "no free TCS within %d ms\n",
+				     RPMH_TCS_CLAIM_TIMEOUT_MS);
+		return -ETIMEDOUT;
+	}
 
 	tcs->req[tcs_id - tcs->offset] = msg;
 	set_bit(tcs_id, drv->tcs_in_use);
@@ -957,15 +989,26 @@ static bool rpmh_rsc_ctrlr_is_busy(struct rsc_drv *drv)
 
 void rpmh_rsc_dump_state(struct rsc_drv *drv)
 {
+	DECLARE_BITMAP(in_use, MAX_TCS_NR);
 	unsigned long flags;
 	u32 irq_en, irq_st;
 	int i;
 
+	/*
+	 * Snapshot the software state under the lock, then read the
+	 * registers without it: the dump runs on a timeout path, and if
+	 * the RPMh registers are slow or unreachable, holding the lock
+	 * across the reads would also park every other RPMH user on
+	 * drv->lock.
+	 */
 	spin_lock_irqsave(&drv->lock, flags);
+	bitmap_copy(in_use, drv->tcs_in_use, drv->num_tcs);
+	spin_unlock_irqrestore(&drv->lock, flags);
+
 	irq_en = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_ENABLE]);
 	irq_st = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
 	dev_err(drv->dev, "timeout: tcs_in_use=%*pbl irq_en=%#x irq_st=%#x\n",
-		drv->num_tcs, drv->tcs_in_use, irq_en, irq_st);
+		drv->num_tcs, in_use, irq_en, irq_st);
 
 	for (i = 0; i < drv->num_tcs; i++) {
 		u32 ctrl = read_tcs_reg(drv, drv->regs[RSC_DRV_CONTROL], i);
@@ -973,7 +1016,7 @@ void rpmh_rsc_dump_state(struct rsc_drv *drv)
 		u32 cmd_en = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], i);
 		u32 addr = 0, cmd_stat = 0;
 
-		if (!test_bit(i, drv->tcs_in_use) && !cmd_en &&
+		if (!test_bit(i, in_use) && !cmd_en &&
 		    !(ctrl & TCS_AMC_MODE_ENABLE))
 			continue;
 
@@ -987,7 +1030,6 @@ void rpmh_rsc_dump_state(struct rsc_drv *drv)
 			"tcs[%d]: ctrl=%#x stat=%#x cmd_en=%#x addr=%#x cmd_stat=%#x\n",
 			i, ctrl, stat, cmd_en, addr, cmd_stat);
 	}
-	spin_unlock_irqrestore(&drv->lock, flags);
 }
 
 /**

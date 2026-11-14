@@ -243,6 +243,8 @@ int rpmh_read(const struct device *dev, struct tcs_cmd *cmd)
 	ret = wait_for_completion_timeout(&compl, RPMH_TIMEOUT_MS);
 	if (!ret) {
 		rpmh_rsc_debug(ctrlr_to_drv(get_rpmh_ctrlr(dev)), &compl);
+		rpmh_rsc_reclaim_timeout(ctrlr_to_drv(get_rpmh_ctrlr(dev)),
+					 &rpm_msg.msg);
 		WARN_ON(1);
 	}
 	cmd[0].data = rpm_msg.cmd[0].data;
@@ -312,6 +314,8 @@ int rpmh_write(const struct device *dev, enum rpmh_state state,
 	if (!ret) {
 		rpmh_rsc_dump_state(ctrlr_to_drv(get_rpmh_ctrlr(dev)));
 		rpmh_rsc_debug(ctrlr_to_drv(get_rpmh_ctrlr(dev)), &compl);
+		rpmh_rsc_reclaim_timeout(ctrlr_to_drv(get_rpmh_ctrlr(dev)),
+					 &rpm_msg.msg);
 		WARN_ON(1);
 		return -ETIMEDOUT;
 	}
@@ -433,6 +437,8 @@ int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
 			 */
 			rpmh_rsc_dump_state(ctrlr_to_drv(ctrlr));
 			rpmh_rsc_debug(ctrlr_to_drv(ctrlr), &compls[i]);
+			rpmh_rsc_reclaim_timeout(ctrlr_to_drv(ctrlr),
+						 &rpm_msgs[i].msg);
 			WARN_ON(1);
 			ret = -ETIMEDOUT;
 			goto exit;
