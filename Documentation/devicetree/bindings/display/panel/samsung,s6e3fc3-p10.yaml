@@ -20,7 +20,9 @@ allOf:
 
 properties:
   compatible:
-    const: samsung,s6e3fc3-p10
+    enum:
+      - samsung,s6e3fc3-p10
+      - samsung,s6e3fc3-r8q
 
   reg:
     maxItems: 1
@@ -32,6 +34,12 @@ properties:
 
   vci-supply:
     description: Analog supply
+
+  avdd-supply:
+    description: Positive ELVDD / boost analog supply
+
+  vdd3-supply:
+    description: Logic core supply
 
 required:
   - compatible
