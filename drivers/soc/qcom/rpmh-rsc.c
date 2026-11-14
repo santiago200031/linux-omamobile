@@ -12,6 +12,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/irq.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/list.h>
@@ -89,8 +90,11 @@ enum {
 #define CMD_MSGID_LEN			8
 #define CMD_MSGID_RESP_REQ		BIT(8)
 #define CMD_MSGID_WRITE			BIT(16)
+#define CMD_STATUS_TRIGGERED		BIT(0)
 #define CMD_STATUS_ISSUED		BIT(8)
 #define CMD_STATUS_COMPL		BIT(16)
+
+#define str_yes_no(b)			((b) ? "yes" : "no")
 
 /*
  * Here's a high level overview of how all the registers in RPMH work
@@ -693,6 +697,158 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 	return 0;
 }
 
+static void print_tcs_info(struct rsc_drv *drv, int tcs_id, bool *aoss_done)
+{
+	const struct tcs_request *req = get_req_from_tcs(drv, tcs_id);
+	unsigned long cmds_enabled;
+	char rname[CMD_DB_ID_SIZE + 1];
+	u32 addr, data, msgid, sts, irq_sts;
+	bool in_use = test_bit(tcs_id, drv->tcs_in_use);
+	int i;
+
+	sts = read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], tcs_id);
+	cmds_enabled = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id);
+	if (!cmds_enabled)
+		return;
+
+	irq_sts = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
+	*aoss_done = *aoss_done && !!(irq_sts & BIT(tcs_id));
+
+	if (req) {
+		dev_warn(drv->dev,
+			 "Request: tcs-in-use:%s state=%d wait_for_compl=%u\n",
+			 str_yes_no(in_use), req->state, req->wait_for_compl);
+		dev_warn(drv->dev, "TCS=%d [ctrlr-sts:%s amc-mode:0x%x irq-sts:%s]\n",
+			 tcs_id, sts ? "IDLE" : "BUSY",
+			 read_tcs_reg(drv, drv->regs[RSC_DRV_CONTROL], tcs_id),
+			 (irq_sts & BIT(tcs_id)) ? "DONE" : "WAITING");
+	}
+
+	/* All TCSes on a given RSC have the same number of commands per TCS. */
+	for_each_set_bit(i, &cmds_enabled, drv->tcs[0].ncpt) {
+		addr = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_ADDR], tcs_id, i);
+		data = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_DATA], tcs_id, i);
+		msgid = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_MSGID], tcs_id, i);
+		sts = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], tcs_id, i);
+
+		if (cmd_db_read_name(addr, rname, sizeof(rname)))
+			strscpy(rname, "unknown");
+		dev_warn(drv->dev,
+			 "\tCMD=%d [addr=0x%x(%s/%s) data=0x%x %s sts=%s%s%s]\n",
+			 i, addr, cmd_db_hw_type_str(addr), rname, data,
+			 (msgid & CMD_MSGID_RESP_REQ) ? "resp-required" :
+			 "fire-n-forget",
+			 (sts & CMD_STATUS_TRIGGERED) ? "triggered" : "-",
+			 (sts & CMD_STATUS_ISSUED) ? "+sent-to-aoss" : "",
+			 (sts & CMD_STATUS_COMPL) ? "+resp-received" : "");
+	}
+}
+
+/**
+ * rpmh_rsc_debug() - Dump debug information on a transfer timeout.
+ * @drv: The RSC controller.
+ * @compl: The completion object that timed out.
+ *
+ * Dumps TCS state for all in-use TCSes and reports which accelerators
+ * did not respond, to aid in diagnosing RPMh timeout failures. The GIC
+ * pending state distinguishes two failure modes: the AOSS firmware never
+ * completed the transfer (IRQ never fired), or Linux is locked up (IRQ
+ * pending at the GIC but the handler never ran).
+ */
+void rpmh_rsc_debug(struct rsc_drv *drv, struct completion *compl)
+{
+	struct irq_data *rsc_irq_data;
+	bool gic_irq_sts = false, aoss_done = true;
+	int i, busy = 0;
+
+	dev_err(drv->dev, "Timeout on RSC %s\n", drv->name);
+
+	for (i = 0; i < drv->num_tcs; i++) {
+		if (!test_bit(i, drv->tcs_in_use))
+			continue;
+		busy++;
+		print_tcs_info(drv, i, &aoss_done);
+	}
+
+	rsc_irq_data = irq_get_irq_data(drv->irq);
+	if (!rsc_irq_data) {
+		dev_err(drv->dev, "No IRQ data for RSC:%s\n", drv->name);
+		return;
+	}
+
+	if (irq_get_irqchip_state(drv->irq, IRQCHIP_STATE_PENDING, &gic_irq_sts))
+		dev_warn(drv->dev, "could not query GIC pending state\n");
+	dev_warn(drv->dev, "HW IRQ %lu is %s at GIC\n", rsc_irq_data->hwirq,
+		 gic_irq_sts ? "PENDING" : "NOT PENDING");
+	dev_warn(drv->dev, "Completion is %s\n",
+		 completion_done(compl) ? "done" : "not done");
+
+	if ((busy && !gic_irq_sts) || !aoss_done)
+		dev_err(drv->dev,
+			"ERROR: Accelerator(s) at AOSS did not respond\n");
+	else if (gic_irq_sts)
+		dev_err(drv->dev,
+			"ERROR: IRQ pending at GIC but not handled within timeout\n");
+}
+
+/**
+ * rpmh_rsc_reclaim_timeout() - Release the TCS of a timed-out transfer.
+ * @drv: The RSC controller.
+ * @msg: The request whose transfer timed out.
+ *
+ * A transfer that times out never gets its TCS reclaimed, because the
+ * reclaim only happens from the completion interrupt: once every TCS of a
+ * group has leaked this way, every further rpmh_rsc_send_data() parks on
+ * the TCS claim wait. Find the TCS still stashing this request, release
+ * it under the lock, stop the hardware from using it, and wake the claim
+ * waiters. A completion interrupt that arrives late finds a NULL request
+ * and skips safely.
+ */
+void rpmh_rsc_reclaim_timeout(struct rsc_drv *drv, const struct tcs_request *msg)
+{
+	bool reclaimed = false;
+	int tcs_id = -1;
+	int i;
+
+	for (i = 0; i < drv->num_tcs; i++) {
+		if (test_bit(i, drv->tcs_in_use) &&
+		    get_req_from_tcs(drv, i) == msg) {
+			tcs_id = i;
+			break;
+		}
+	}
+	if (tcs_id < 0)
+		return;
+
+	/*
+	 * Re-check under the lock: between the scan and here the TCS may
+	 * have been reclaimed by a late completion interrupt and re-used
+	 * for another request. Only touch the hardware if this request is
+	 * still the one the TCS holds.
+	 */
+	spin_lock_irq(&drv->lock);
+	if (test_bit(tcs_id, drv->tcs_in_use) &&
+	    get_req_from_tcs(drv, tcs_id) == msg) {
+		for (i = 0; i < TCS_TYPE_NR; i++) {
+			struct tcs_group *tcs = &drv->tcs[i];
+
+			if (tcs->mask & BIT(tcs_id)) {
+				tcs->req[tcs_id - tcs->offset] = NULL;
+				break;
+			}
+		}
+		clear_bit(tcs_id, drv->tcs_in_use);
+		reclaimed = true;
+	}
+	spin_unlock_irq(&drv->lock);
+
+	if (reclaimed) {
+		write_tcs_reg_sync(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id, 0);
+		dev_warn(drv->dev, "TCS %d reclaimed after timeout\n", tcs_id);
+		wake_up_all(&drv->tcs_wait);
+	}
+}
+
 /**
  * find_slots() - Find a place to write the given message.
  * @tcs:    The tcs group to search.
@@ -1142,6 +1298,7 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, drv->id);
 	if (irq < 0)
 		return irq;
+	drv->irq = irq;
 
 	ret = devm_request_irq(&pdev->dev, irq, tcs_tx_done,
 			       IRQF_TRIGGER_HIGH | IRQF_NO_SUSPEND,
