@@ -9,6 +9,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/dmaengine.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_dma.h>
 #include <linux/platform_device.h>
 #include <linux/dma/qcom-gpi-dma.h>
@@ -2191,9 +2192,14 @@ static int gpi_probe(struct platform_device *pdev)
 
 	ee_offset = (uintptr_t)device_get_match_data(gpi_dev->dev);
 	if (!ee_offset && gpi_dev->res &&
-	    of_device_is_compatible(gpi_dev->dev->of_node, "qcom,sm8250-gpi-dma") &&
-	    gpi_dev->res->start == 0x900000)
-		ee_offset = 0x1000;
+	    of_device_is_compatible(gpi_dev->dev->of_node, "qcom,sm8250-gpi-dma")) {
+		if (gpi_dev->res->start == 0x900000)
+			ee_offset = 0x1000;
+		else if (of_machine_is_compatible("samsung,r8q") &&
+			 (gpi_dev->res->start == 0x800000 ||
+			  gpi_dev->res->start == 0xa00000))
+			ee_offset = 0x6000;
+	}
 	gpi_dev->ee_base = gpi_dev->ee_base - ee_offset;
 
 	gpi_dev->ev_factor = EV_FACTOR;
