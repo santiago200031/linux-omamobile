@@ -40,6 +40,8 @@
 #define STMFTS_FULL_FORCE_CALIBRATION		0xa2
 #define STMFTS_MS_CX_TUNING			0xa3
 #define STMFTS_SS_CX_TUNING			0xa4
+#define STMFTS5_READ_ONE_EVENT			0x60
+#define STMFTS5_READ_ALL_EVENT			0x61
 #define STMFTS5_SET_SCAN_MODE			0xa0
 
 /* FTS5 scan mode commands */
@@ -76,6 +78,21 @@
 #define STMFTS5_EV_DEBUG			0xe0
 #define STMFTS5_EV_ERROR			0xf0
 
+/* Samsung FTS5 16-byte Type-B event layout */
+#define STMFTS5_TYPEB_EID_MASK			GENMASK(1, 0)
+#define STMFTS5_TYPEB_EID_COORD			0x00
+#define STMFTS5_TYPEB_EID_STATUS		0x01
+#define STMFTS5_TYPEB_EID_VENDOR		0x02
+#define STMFTS5_TYPEB_EID_ERROR			0x03
+#define STMFTS5_TYPEB_TCHSTA_SHIFT		6
+#define STMFTS5_TYPEB_TCHSTA_PRESS		0x01
+#define STMFTS5_TYPEB_TCHSTA_MOVE		0x02
+#define STMFTS5_TYPEB_TCHSTA_RELEASE		0x03
+#define STMFTS5_TYPEB_SLOT_MASK			GENMASK(5, 2)
+#define STMFTS5_TYPEB_SLOT_SHIFT		2
+#define STMFTS5_TYPEB_LEFT_EVENT_MASK		GENMASK(4, 0)
+#define STMFTS5_TYPEB_LEFT_EVENT_MAX		30
+
 /* multi touch related event masks */
 #define STMFTS_MASK_EVENT_ID			0x0f
 #define STMFTS_MASK_TOUCH_ID			0xf0
@@ -103,8 +120,10 @@
 #define STMFTS_RESET_TIMEOUT_MS	300
 
 #define STMFTS_EVENT_SIZE	8
+#define STMFTS5_EVENT_SIZE	16
 #define STMFTS_STACK_DEPTH	32
-#define STMFTS_DATA_MAX_SIZE	(STMFTS_EVENT_SIZE * STMFTS_STACK_DEPTH)
+#define STMFTS_DATA_SIZE	(STMFTS_EVENT_SIZE * STMFTS_STACK_DEPTH)
+#define STMFTS_DATA_MAX_SIZE	(STMFTS5_EVENT_SIZE * STMFTS_STACK_DEPTH)
 #define STMFTS_MAX_FINGERS	10
 #define STMFTS_DEV_NAME		"stmfts"
 
@@ -147,11 +166,13 @@ struct stmfts_data {
 	bool led_status;
 	bool hover_enabled;
 	bool running;
+	bool fts5_type_b;
 };
 
 struct stmfts_chip_ops {
 	int  (*configure)(struct stmfts_data *sdata);
 	int  (*setup_input)(struct stmfts_data *sdata);
+	int  (*read_events)(struct stmfts_data *sdata);
 	void (*parse_events)(struct stmfts_data *sdata);
 	int  (*set_scan)(struct stmfts_data *sdata, bool enable);
 	int  (*set_hover)(struct stmfts_data *sdata, bool enable);
@@ -195,9 +216,9 @@ static enum led_brightness stmfts_brightness_get(struct led_classdev *led_cdev)
  * We can't simply use i2c_smbus_read_i2c_block_data because we
  * need to read 256 bytes, which exceeds the 255-byte SMBus block limit.
  */
-static int stmfts_read_events(struct stmfts_data *sdata)
+static int stmfts_read_block(struct stmfts_data *sdata, u8 cmd, u8 *buf,
+			     u16 len)
 {
-	u8 cmd = STMFTS_READ_ALL_EVENT;
 	struct i2c_msg msgs[2] = {
 		{
 			.addr	= sdata->client->addr,
@@ -207,8 +228,8 @@ static int stmfts_read_events(struct stmfts_data *sdata)
 		{
 			.addr	= sdata->client->addr,
 			.flags	= I2C_M_RD,
-			.len	= STMFTS_DATA_MAX_SIZE,
-			.buf	= sdata->data,
+			.len	= len,
+			.buf	= buf,
 		},
 	};
 	int ret;
@@ -218,6 +239,42 @@ static int stmfts_read_events(struct stmfts_data *sdata)
 		return ret;
 
 	return ret == ARRAY_SIZE(msgs) ? 0 : -EIO;
+}
+
+static int stmfts_read_events(struct stmfts_data *sdata)
+{
+	return stmfts_read_block(sdata, STMFTS_READ_ALL_EVENT, sdata->data,
+				 STMFTS_DATA_SIZE);
+}
+
+static int stmfts5_read_events(struct stmfts_data *sdata)
+{
+	int err;
+	u8 left;
+
+	memset(sdata->data, 0, sizeof(sdata->data));
+
+	err = stmfts_read_block(sdata, STMFTS5_READ_ONE_EVENT,
+				sdata->data, STMFTS5_EVENT_SIZE);
+	if (!err && sdata->data[0] != STMFTS_EV_NO_EVENT) {
+		sdata->fts5_type_b = true;
+		left = sdata->data[7] & STMFTS5_TYPEB_LEFT_EVENT_MASK;
+		if (left > STMFTS5_TYPEB_LEFT_EVENT_MAX)
+			left = STMFTS5_TYPEB_LEFT_EVENT_MAX;
+		if (left) {
+			err = stmfts_read_block(sdata, STMFTS5_READ_ALL_EVENT,
+						&sdata->data[STMFTS5_EVENT_SIZE],
+						left * STMFTS5_EVENT_SIZE);
+			if (err)
+				return err;
+		}
+		return 0;
+	}
+
+	if (!err && sdata->fts5_type_b)
+		return 0;
+
+	return stmfts_read_events(sdata);
 }
 
 /* FTS4 event handling functions */
@@ -459,8 +516,102 @@ static void stmfts_parse_events(struct stmfts_data *sdata)
 	}
 }
 
+static void stmfts5_report_type_b_coord(struct stmfts_data *sdata,
+					const u8 event[])
+{
+	u8 tchsta = event[0] >> STMFTS5_TYPEB_TCHSTA_SHIFT;
+	u8 slot_id = (event[0] & STMFTS5_TYPEB_SLOT_MASK) >>
+		     STMFTS5_TYPEB_SLOT_SHIFT;
+	u16 x = (event[1] << 4) | ((event[3] & 0xf0) >> 4);
+	u16 y = (event[2] << 4) | (event[3] & 0x0f);
+	u8 maj = event[4];
+	u8 min = event[5];
+	u8 area = event[6] & 0x3f;
+
+	if (slot_id >= STMFTS_MAX_FINGERS) {
+		dev_warn(&sdata->client->dev,
+			 "invalid slot ID %u\n", slot_id);
+		return;
+	}
+
+	switch (tchsta) {
+	case STMFTS5_TYPEB_TCHSTA_PRESS:
+	case STMFTS5_TYPEB_TCHSTA_MOVE:
+		if (!area)
+			area = 1;
+
+		input_mt_slot(sdata->input, slot_id);
+		input_mt_report_slot_state(sdata->input, MT_TOOL_FINGER, true);
+		touchscreen_report_pos(sdata->input, &sdata->prop, x, y, true);
+		input_report_abs(sdata->input, ABS_MT_TOUCH_MAJOR, maj);
+		input_report_abs(sdata->input, ABS_MT_TOUCH_MINOR, min);
+		input_report_abs(sdata->input, ABS_MT_PRESSURE, area);
+		input_report_abs(sdata->input, ABS_MT_DISTANCE, 0);
+		break;
+
+	case STMFTS5_TYPEB_TCHSTA_RELEASE:
+		input_mt_slot(sdata->input, slot_id);
+		input_mt_report_slot_inactive(sdata->input);
+		break;
+
+	default:
+		dev_dbg(&sdata->client->dev,
+			"ignored Type-B coord tchsta %u slot %u\n",
+			tchsta, slot_id);
+		break;
+	}
+}
+
+static void stmfts5_parse_type_b_events(struct stmfts_data *sdata)
+{
+	for (int i = 0; i < STMFTS_STACK_DEPTH; i++) {
+		u8 *event = &sdata->data[i * STMFTS5_EVENT_SIZE];
+		u8 eid = event[0] & STMFTS5_TYPEB_EID_MASK;
+
+		if (event[0] == STMFTS_EV_NO_EVENT)
+			goto sync;
+
+		switch (eid) {
+		case STMFTS5_TYPEB_EID_COORD:
+			stmfts5_report_type_b_coord(sdata, event);
+			break;
+
+		case STMFTS5_TYPEB_EID_STATUS:
+			if (event[0] == 0x09 && event[1] == 0x00 &&
+			    event[2] == 0x10)
+				complete(&sdata->cmd_done);
+			else
+				dev_dbg(&sdata->client->dev,
+					"Type-B status %#02x %#02x %#02x\n",
+					event[0], event[1], event[2]);
+			break;
+
+		case STMFTS5_TYPEB_EID_VENDOR:
+		case STMFTS5_TYPEB_EID_ERROR:
+			dev_dbg(&sdata->client->dev,
+				"Type-B event %#02x %#02x %#02x\n",
+				event[0], event[1], event[2]);
+			break;
+		}
+	}
+
+sync:
+	input_mt_sync_frame(sdata->input);
+	input_sync(sdata->input);
+}
+
 static void stmfts5_parse_events(struct stmfts_data *sdata)
 {
+	if (!sdata->fts5_type_b &&
+	    (sdata->data[0] & STMFTS5_TYPEB_EID_MASK) == STMFTS5_TYPEB_EID_COORD &&
+	    (sdata->data[0] & 0xf0) >= 0x80)
+		sdata->fts5_type_b = true;
+
+	if (sdata->fts5_type_b) {
+		stmfts5_parse_type_b_events(sdata);
+		return;
+	}
+
 	for (int i = 0; i < STMFTS_STACK_DEPTH; i++) {
 		u8 *event = &sdata->data[i * STMFTS_EVENT_SIZE];
 
@@ -513,7 +664,8 @@ static irqreturn_t stmfts_irq_handler(int irq, void *dev)
 
 	guard(mutex)(&sdata->mutex);
 
-	err = stmfts_read_events(sdata);
+	err = sdata->ops->read_events ? sdata->ops->read_events(sdata) :
+					stmfts_read_events(sdata);
 	if (unlikely(err))
 		dev_err(&sdata->client->dev,
 			"failed to read events: %d\n", err);
@@ -1189,6 +1341,7 @@ static const struct stmfts_chip_ops stmfts4_ops = {
 static const struct stmfts_chip_ops stmfts5_ops = {
 	.configure	= stmfts5_configure,
 	.setup_input	= stmfts5_setup_input,
+	.read_events	= stmfts5_read_events,
 	.parse_events	= stmfts5_parse_events,
 	.set_scan	= stmfts5_set_scan,
 	.runtime_resume	= stmfts5_chip_runtime_resume,
