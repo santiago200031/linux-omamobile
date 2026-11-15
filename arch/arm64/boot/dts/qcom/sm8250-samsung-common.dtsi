@@ -6,6 +6,21 @@
 #include "sm8250.dtsi"
 #include "pm8150.dtsi"
 
+/delete-node/ &xbl_aop_mem;
+/delete-node/ &camera_mem;
+/delete-node/ &wlan_mem;
+/delete-node/ &ipa_fw_mem;
+/delete-node/ &ipa_gsi_mem;
+/delete-node/ &gpu_mem;
+/delete-node/ &npu_mem;
+/delete-node/ &video_mem;
+/delete-node/ &cvp_mem;
+/delete-node/ &cdsp_mem;
+/delete-node/ &slpi_mem;
+/delete-node/ &adsp_mem;
+/delete-node/ &spss_mem;
+/delete-node/ &cdsp_secure_heap;
+
 / {
 	chosen {
 		#address-cells = <2>;
@@ -19,6 +34,16 @@
 			height = <2400>;
 			stride = <(1080 * 4)>;
 			format = "a8r8g8b8";
+			clocks = <&dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&gcc GCC_DISP_HF_AXI_CLK>,
+				 <&gcc GCC_DISP_SF_AXI_CLK>,
+				 <&dispcc DISP_CC_MDSS_VSYNC_CLK>,
+				 <&dispcc DISP_CC_MDSS_MDP_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
+				 <&dispcc DISP_CC_MDSS_PCLK0_CLK>,
+				 <&dispcc DISP_CC_MDSS_ESC0_CLK>;
+			power-domains = <&dispcc MDSS_GDSC>;
 		};
 	};
 
@@ -39,8 +64,103 @@
 	};
 
 	reserved-memory {
+		xbl_aop_mem: memory@80603000 {
+			reg = <0x0 0x80603000 0x0 0x25d000>;
+			no-map;
+		};
+
+		reserved_xbl_uefi_log: memory@80880000 {
+			reg = <0x0 0x80880000 0x0 0x14000>;
+			no-map;
+		};
+
+		removed_mem: memory@80b00000 {
+			reg = <0x0 0x80b00000 0x0 0x7900000>;
+			no-map;
+		};
+
+		slpi_mem: memory@89200000 {
+			reg = <0x0 0x89200000 0x0 0x1500000>;
+			no-map;
+		};
+
+		adsp_mem: memory@8a700000 {
+			reg = <0x0 0x8a700000 0x0 0x2c00000>;
+			no-map;
+		};
+
+		spss_mem: memory@8d300000 {
+			reg = <0x0 0x8d300000 0x0 0x100000>;
+			no-map;
+		};
+
+		npu_mem: memory@8d400000 {
+			reg = <0x0 0x8d400000 0x0 0x500000>;
+			no-map;
+		};
+
+		video_mem: memory@8d900000 {
+			reg = <0x0 0x8d900000 0x0 0x500000>;
+			no-map;
+		};
+
+		cvp_mem: memory@8de00000 {
+			reg = <0x0 0x8de00000 0x0 0x500000>;
+			no-map;
+		};
+
+		cdsp_mem: memory@8e300000 {
+			reg = <0x0 0x8e300000 0x0 0x1a00000>;
+			no-map;
+		};
+
+		camera_mem: memory@8fd00000 {
+			reg = <0x0 0x8fd00000 0x0 0x500000>;
+			no-map;
+		};
+
+		wlan_mem: memory@90200000 {
+			reg = <0x0 0x90200000 0x0 0x100000>;
+			no-map;
+		};
+
+		ipa_fw_mem: memory@90300000 {
+			reg = <0x0 0x90300000 0x0 0x10000>;
+			no-map;
+		};
+
+		ipa_gsi_mem: memory@90310000 {
+			reg = <0x0 0x90310000 0x0 0xa000>;
+			no-map;
+		};
+
+		gpu_mem: memory@9031a000 {
+			reg = <0x0 0x9031a000 0x0 0x2000>;
+			no-map;
+		};
+
+		cdsp_secure_heap: memory@90400000 {
+			reg = <0x0 0x90400000 0x0 0x600000>;
+			no-map;
+		};
+
 		cont_splash_mem: memory@9c000000 {
 			reg = <0x0 0x9c000000 0x0 0x2300000>;
+			no-map;
+		};
+
+		dfps_data_mem: memory@9e300000 {
+			reg = <0x0 0x9e300000 0x0 0x100000>;
+			no-map;
+		};
+
+		sec_debug_mem: memory@9f000000 {
+			reg = <0x0 0x9f000000 0x0 0x800000>;
+			no-map;
+		};
+
+		ss_plog_mem: memory@9f800000 {
+			reg = <0x0 0x9f800000 0x0 0x200000>;
 			no-map;
 		};
 
@@ -51,6 +171,16 @@
 			console-size = <0x40000>;
 			ftrace-size = <0x40000>;
 			pmsg-size = <0x40000>;
+			no-map;
+		};
+
+		kaslr_mem: memory@a0001000 {
+			reg = <0x0 0xa0001000 0x0 0x1000>;
+			no-map;
+		};
+
+		tima_mem: memory@b0100000 {
+			reg = <0x0 0xb0100000 0x0 0x100000>;
 			no-map;
 		};
 	};
