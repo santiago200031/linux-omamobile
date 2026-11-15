@@ -2975,14 +2975,24 @@ static int hi847_probe(struct i2c_client *client)
 
 	v4l2_i2c_subdev_init(&hi847->sd, client, &hi847_subdev_ops);
 
-	ret = hi847_power_on(hi847);
-	if (ret)
-		return ret;
+	/*
+	 * The camera clock controller gates the sensor's MCLK behind the
+	 * TITAN_TOP power domain: with the domain off, the MCLK branch stays
+	 * in halt ("cam_cc_mclkN_clk status stuck at 'off'"). Runtime PM
+	 * turns the domain on before hi847_power_on() enables the clock, and
+	 * off again when the sensor is idle.
+	 */
+	pm_runtime_enable(hi847->dev);
+	ret = pm_runtime_resume_and_get(hi847->dev);
+	if (ret) {
+		dev_err(hi847->dev, "failed to power on: %d", ret);
+		goto probe_error_pm_disable;
+	}
 
 	ret = hi847_identify_module(hi847);
 	if (ret) {
 		dev_err(hi847->dev, "failed to find sensor: %d", ret);
-		goto probe_error_power_off;
+		goto probe_error_pm_put;
 	}
 
 	mutex_init(&hi847->mutex);
@@ -3011,9 +3021,7 @@ static int hi847_probe(struct i2c_client *client)
 		goto probe_error_media_entity_cleanup;
 	}
 
-	pm_runtime_set_active(hi847->dev);
-	pm_runtime_enable(hi847->dev);
-	pm_runtime_idle(hi847->dev);
+	pm_runtime_put(hi847->dev);
 
 	return 0;
 
@@ -3024,8 +3032,11 @@ probe_error_v4l2_ctrl_handler_free:
 	v4l2_ctrl_handler_free(hi847->sd.ctrl_handler);
 	mutex_destroy(&hi847->mutex);
 
-probe_error_power_off:
-	hi847_power_off(hi847);
+probe_error_pm_put:
+	pm_runtime_put_sync(hi847->dev);
+
+probe_error_pm_disable:
+	pm_runtime_disable(hi847->dev);
 
 	return ret;
 }
