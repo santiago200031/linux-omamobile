@@ -50,6 +50,10 @@ properties:
       switched regulator. Active high.
     maxItems: 1
 
+  power-domains:
+    maxItems: 1
+    description: The camera clock controller's power domain that gates MCLK.
+
   vddio-supply:
     description: Definition of the regulator used for the VDDIO power supply.
 

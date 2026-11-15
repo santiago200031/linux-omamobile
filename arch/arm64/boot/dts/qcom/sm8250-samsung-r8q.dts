@@ -721,6 +721,11 @@
 		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
 		ldo-enable-gpios = <&tlmm 135 GPIO_ACTIVE_HIGH>;
 
+		/* The camera clock controller gates MCLK3 behind this domain:
+		 * with it off the MCLK branch stays in halt.
+		 */
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
 		status = "disabled";
 
 		port {
