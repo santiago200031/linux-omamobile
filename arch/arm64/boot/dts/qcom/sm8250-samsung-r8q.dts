@@ -157,6 +157,16 @@
 			regulator-boot-on;
 			regulator-always-on;
 		};
+
+		/* Camera I/O rail (CAM_VIO): 1.8 V, also used by the rear
+		 * telephoto and ultrawide sensors.
+		 */
+		vreg_l7a_1p8: ldo7 {
+			regulator-name = "vreg_l7a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
 	};
 
 	regulators-1 {
@@ -662,5 +672,63 @@
 		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
 		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
 		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+	};
+};
+
+/*
+ * Camera: the ISP (CAMSS) and its CSI-PHYs are fed by the camera clock
+ * controller (CAMCC) and the two CSIPHY rails. The nodes stay disabled here
+ * and device/r8q/overlays/camera.dtso turns them on one boot at a time, so a
+ * camera problem cannot keep the phone from booting.
+ */
+&camss {
+	status = "disabled";
+
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+
+	ports {
+		port@2 {
+			csiphy2_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <400000000>;
+				remote-endpoint = <&hi847_out>;
+			};
+		};
+	};
+};
+
+/*
+ * Rear telephoto camera: SK Hynix HI-847 (8 MP), controlled over QUP I2C10
+ * (vendor "qupv3_se10", pins GPIO129/130) at 7-bit address 0x21 (Samsung's
+ * downstream DT lists the 8-bit form 0x42), MCLK3 at 19.2 MHz, four MIPI
+ * lanes into CSIPHY2. CAM_VIO is the PM8150A LDO7 1.8 V rail; the sensor's
+ * analog and digital rails sit behind the switched LDO enabled by GPIO135.
+ */
+&i2c10 {
+	status = "disabled";
+
+	hi847: camera@21 {
+		compatible = "hynix,hi847";
+		reg = <0x21>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		clock-names = "cam_clk";
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK_SRC>;
+		assigned-clock-rates = <19200000>;
+
+		vddio-supply = <&vreg_l7a_1p8>;
+		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
+		ldo-enable-gpios = <&tlmm 135 GPIO_ACTIVE_HIGH>;
+
+		status = "disabled";
+
+		port {
+			hi847_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <400000000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
 	};
 };
