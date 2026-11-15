@@ -2824,16 +2824,22 @@ static int hi847_check_hwcfg(struct device *dev)
 		goto check_hwcfg_error;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(link_freq_menu_items); i++) {
-		for (j = 0; j < bus_cfg.nr_of_link_frequencies; j++) {
+	/*
+	 * Every link frequency the board describes must be one the sensor
+	 * supports. A board that runs only the 400 MHz rate lists only that
+	 * one; requiring the whole menu in the device tree, as this driver
+	 * used to, rejected such a board even though 400 MHz is supported.
+	 */
+	for (j = 0; j < bus_cfg.nr_of_link_frequencies; j++) {
+		for (i = 0; i < ARRAY_SIZE(link_freq_menu_items); i++) {
 			if (link_freq_menu_items[i] ==
 				bus_cfg.link_frequencies[j])
 				break;
 		}
 
-		if (j == bus_cfg.nr_of_link_frequencies) {
-			dev_err(dev, "no link frequency %lld supported",
-				link_freq_menu_items[i]);
+		if (i == ARRAY_SIZE(link_freq_menu_items)) {
+			dev_err(dev, "link frequency %lld is not supported",
+				bus_cfg.link_frequencies[j]);
 			ret = -EINVAL;
 			goto check_hwcfg_error;
 		}
