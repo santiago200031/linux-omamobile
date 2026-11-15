@@ -4,9 +4,11 @@
 #include <linux/acpi.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 
 #include <media/v4l2-ctrls.h>
@@ -2170,6 +2172,9 @@ static const struct hi847_mode supported_modes[] = {
 struct hi847 {
 	struct device *dev;
 	struct clk *clk;
+	struct gpio_desc *ldo_enable;
+	struct gpio_desc *reset;
+	struct regulator *vddio;
 
 	struct v4l2_subdev sd;
 	struct media_pad pad;
@@ -2840,6 +2845,64 @@ check_hwcfg_error:
 	return ret;
 }
 
+static int hi847_power_on(struct hi847 *hi847)
+{
+	int ret;
+
+	ret = regulator_enable(hi847->vddio);
+	if (ret)
+		return ret;
+
+	gpiod_set_value_cansleep(hi847->ldo_enable, 1);
+	usleep_range(1000, 2000);
+
+	ret = clk_prepare_enable(hi847->clk);
+	if (ret)
+		goto error_ldo_off;
+
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(hi847->reset, 0);
+	usleep_range(1000, 2000);
+
+	return 0;
+
+error_ldo_off:
+	gpiod_set_value_cansleep(hi847->ldo_enable, 0);
+	regulator_disable(hi847->vddio);
+
+	return ret;
+}
+
+static int hi847_power_off(struct hi847 *hi847)
+{
+	gpiod_set_value_cansleep(hi847->reset, 1);
+	clk_disable_unprepare(hi847->clk);
+	gpiod_set_value_cansleep(hi847->ldo_enable, 0);
+	regulator_disable(hi847->vddio);
+
+	return 0;
+}
+
+static int __maybe_unused hi847_runtime_suspend(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+
+	return hi847_power_off(to_hi847(sd));
+}
+
+static int __maybe_unused hi847_runtime_resume(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+
+	return hi847_power_on(to_hi847(sd));
+}
+
+static const struct dev_pm_ops hi847_pm_ops = {
+	SET_RUNTIME_PM_OPS(hi847_runtime_suspend, hi847_runtime_resume, NULL)
+};
+
 static void hi847_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
@@ -2848,7 +2911,12 @@ static void hi847_remove(struct i2c_client *client)
 	v4l2_async_unregister_subdev(sd);
 	media_entity_cleanup(&sd->entity);
 	v4l2_ctrl_handler_free(sd->ctrl_handler);
+
 	pm_runtime_disable(hi847->dev);
+	if (!pm_runtime_status_suspended(hi847->dev))
+		hi847_runtime_suspend(hi847->dev);
+	pm_runtime_set_suspended(hi847->dev);
+
 	mutex_destroy(&hi847->mutex);
 }
 
@@ -2875,6 +2943,23 @@ static int hi847_probe(struct i2c_client *client)
 				     "external clock %lu is not supported\n",
 				     freq);
 
+	hi847->vddio = devm_regulator_get(hi847->dev, "vddio");
+	if (IS_ERR(hi847->vddio))
+		return dev_err_probe(hi847->dev, PTR_ERR(hi847->vddio),
+				     "failed to get vddio supply\n");
+
+	hi847->reset = devm_gpiod_get_optional(hi847->dev, "reset",
+					       GPIOD_OUT_HIGH);
+	if (IS_ERR(hi847->reset))
+		return dev_err_probe(hi847->dev, PTR_ERR(hi847->reset),
+				     "failed to get reset gpio\n");
+
+	hi847->ldo_enable = devm_gpiod_get_optional(hi847->dev, "ldo-enable",
+						    GPIOD_OUT_LOW);
+	if (IS_ERR(hi847->ldo_enable))
+		return dev_err_probe(hi847->dev, PTR_ERR(hi847->ldo_enable),
+				     "failed to get ldo-enable gpio\n");
+
 	ret = hi847_check_hwcfg(hi847->dev);
 	if (ret) {
 		dev_err(hi847->dev, "failed to get HW configuration: %d",
@@ -2883,10 +2968,15 @@ static int hi847_probe(struct i2c_client *client)
 	}
 
 	v4l2_i2c_subdev_init(&hi847->sd, client, &hi847_subdev_ops);
+
+	ret = hi847_power_on(hi847);
+	if (ret)
+		return ret;
+
 	ret = hi847_identify_module(hi847);
 	if (ret) {
 		dev_err(hi847->dev, "failed to find sensor: %d", ret);
-		return ret;
+		goto probe_error_power_off;
 	}
 
 	mutex_init(&hi847->mutex);
@@ -2928,6 +3018,9 @@ probe_error_v4l2_ctrl_handler_free:
 	v4l2_ctrl_handler_free(hi847->sd.ctrl_handler);
 	mutex_destroy(&hi847->mutex);
 
+probe_error_power_off:
+	hi847_power_off(hi847);
+
 	return ret;
 }
 
@@ -2940,10 +3033,18 @@ static const struct acpi_device_id hi847_acpi_ids[] = {
 MODULE_DEVICE_TABLE(acpi, hi847_acpi_ids);
 #endif
 
+static const struct of_device_id hi847_of_match[] = {
+	{ .compatible = "hynix,hi847" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, hi847_of_match);
+
 static struct i2c_driver hi847_i2c_driver = {
 	.driver = {
 		.name = "hi847",
+		.pm = &hi847_pm_ops,
 		.acpi_match_table = ACPI_PTR(hi847_acpi_ids),
+		.of_match_table = hi847_of_match,
 	},
 	.probe = hi847_probe,
 	.remove = hi847_remove,
