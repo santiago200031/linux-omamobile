@@ -519,6 +519,13 @@
 		bias-pull-down;
 	};
 
+	cam_tele_active: cam-tele-active-state {
+		pins = "gpio78", "gpio135";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	tert_tdm_active: tert-tdm-active-state {
 		sck-pins {
 			pins = "gpio133";
@@ -711,6 +718,8 @@
 		vddio-supply = <&vreg_l7c_1p8>;
 		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
 		ldo-enable-gpios = <&tlmm 135 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk3_default &cam_tele_active>;
 
 		/* The camera clock controller gates MCLK3 behind this domain:
 		 * with it off the MCLK branch stays in halt.
