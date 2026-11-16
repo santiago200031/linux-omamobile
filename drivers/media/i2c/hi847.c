@@ -25,6 +25,8 @@
 #define HI847_MCLK			19200000
 #define HI847_DATA_LANES		4
 #define HI847_RGB_DEPTH			10
+#define HI847_NATIVE_WIDTH		3264U
+#define HI847_NATIVE_HEIGHT		2448U
 
 #define HI847_REG_CHIP_ID		0x0716
 #define HI847_CHIP_ID			0x0847
@@ -2142,13 +2144,21 @@ static const struct hi847_link_freq_config link_freq_configs[] = {
 	}
 };
 
+/*
+ * Register 0x0206 (0x033C = 828) counts 72 MHz internal SCLKs (11.50 us/line).
+ * Express llp at each mode's MIPI pixel rate (828 * pixel_rate / 72 MHz) so
+ * HBLANK stays non-negative and libcamera's line duration matches 30/60 fps.
+ */
+#define HI847_LLP_PIXEL_CLK_400M	3680
+#define HI847_LLP_PIXEL_CLK_200M	1840
+
 static const struct hi847_mode supported_modes[] = {
 	{
 		.width = 3264,
 		.height = 2448,
 		.fll_def = HI847_FLL_30FPS,
 		.fll_min = HI847_FLL_30FPS_MIN,
-		.llp = 0x033C,
+		.llp = HI847_LLP_PIXEL_CLK_400M,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_3264x2448_regs),
 			.regs = mode_3264x2448_regs,
@@ -2160,7 +2170,7 @@ static const struct hi847_mode supported_modes[] = {
 		.height = 1224,
 		.fll_def = HI847_FLL_60FPS,
 		.fll_min = HI847_FLL_60FPS_MIN,
-		.llp = 0x033C,
+		.llp = HI847_LLP_PIXEL_CLK_200M,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1632x1224_regs),
 			.regs = mode_1632x1224_regs,
@@ -2485,12 +2495,17 @@ static const struct v4l2_ctrl_ops hi847_ctrl_ops = {
 
 static int hi847_init_controls(struct hi847 *hi847)
 {
+	struct v4l2_fwnode_device_properties props;
 	struct v4l2_ctrl_handler *ctrl_hdlr;
 	s64 exposure_max, h_blank;
 	int ret;
 
+	ret = v4l2_fwnode_device_parse(hi847->dev, &props);
+	if (ret)
+		return ret;
+
 	ctrl_hdlr = &hi847->ctrl_handler;
-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 8);
+	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 12);
 	if (ret)
 		return ret;
 
@@ -2545,6 +2560,11 @@ static int hi847_init_controls(struct hi847 *hi847)
 					 V4L2_CID_HFLIP, 0, 1, 1, 0);
 	hi847->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &hi847_ctrl_ops,
 					 V4L2_CID_VFLIP, 0, 1, 1, 0);
+
+	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &hi847_ctrl_ops,
+					      &props);
+	if (ret)
+		return ret;
 
 	if (ctrl_hdlr->error)
 		return ctrl_hdlr->error;
@@ -2716,6 +2736,25 @@ static int hi847_enum_mbus_code(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static int hi847_get_selection(struct v4l2_subdev *sd,
+			       struct v4l2_subdev_state *sd_state,
+			       struct v4l2_subdev_selection *sel)
+{
+	switch (sel->target) {
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP:
+		sel->r.top = 0;
+		sel->r.left = 0;
+		sel->r.width = HI847_NATIVE_WIDTH;
+		sel->r.height = HI847_NATIVE_HEIGHT;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static int hi847_enum_frame_size(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *sd_state,
 				 struct v4l2_subdev_frame_size_enum *fse)
@@ -2753,6 +2792,7 @@ static const struct v4l2_subdev_video_ops hi847_video_ops = {
 static const struct v4l2_subdev_pad_ops hi847_pad_ops = {
 	.set_fmt = hi847_set_format,
 	.get_fmt = hi847_get_format,
+	.get_selection = hi847_get_selection,
 	.enum_mbus_code = hi847_enum_mbus_code,
 	.enum_frame_size = hi847_enum_frame_size,
 };
