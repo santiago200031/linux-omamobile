@@ -723,6 +723,9 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&cam_mclk3_default &cam_tele_active>;
 
+		orientation = <1>;
+		rotation = <270>;
+
 		/* The camera clock controller gates MCLK3 behind this domain:
 		 * with it off the MCLK branch stays in halt.
 		 */
