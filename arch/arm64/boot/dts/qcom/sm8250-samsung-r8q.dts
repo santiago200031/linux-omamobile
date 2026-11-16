@@ -157,16 +157,6 @@
 			regulator-boot-on;
 			regulator-always-on;
 		};
-
-		/* Camera I/O rail (CAM_VIO): 1.8 V, also used by the rear
-		 * telephoto and ultrawide sensors.
-		 */
-		vreg_l7a_1p8: ldo7 {
-			regulator-name = "vreg_l7a_1p8";
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <1800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
-		};
 	};
 
 	regulators-1 {
@@ -702,7 +692,8 @@
  * Rear telephoto camera: SK Hynix HI-847 (8 MP), controlled over QUP I2C10
  * (vendor "qupv3_se10", pins GPIO129/130) at 7-bit address 0x21 (Samsung's
  * downstream DT lists the 8-bit form 0x42), MCLK3 at 19.2 MHz, four MIPI
- * lanes into CSIPHY2. CAM_VIO is the PM8150A LDO7 1.8 V rail; the sensor's
+ * lanes into CSIPHY2. CAM_VIO is PM8150L L7C (vreg_l7c_1p8, 1.8 V; named
+ * pm8150a_l7 / rpmh-regulator-ldoc7 in stock live.dts); the sensor's
  * analog and digital rails sit behind the switched LDO enabled by GPIO135.
  */
 &i2c10 {
@@ -717,7 +708,7 @@
 		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK_SRC>;
 		assigned-clock-rates = <19200000>;
 
-		vddio-supply = <&vreg_l7a_1p8>;
+		vddio-supply = <&vreg_l7c_1p8>;
 		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
 		ldo-enable-gpios = <&tlmm 135 GPIO_ACTIVE_HIGH>;
 
