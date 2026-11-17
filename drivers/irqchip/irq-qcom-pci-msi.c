@@ -100,7 +100,6 @@ static int qcom_pci_msi_domain_alloc(struct irq_domain *domain,
 	msi_alloc_info_t *info = args;
 	struct qcom_pci_msi *msi = domain->host_data;
 	unsigned long offset;
-	irq_hw_number_t hwirq;
 	int i, err = 0;
 
 	mutex_lock(&msi->lock);
@@ -111,7 +110,17 @@ static int qcom_pci_msi_domain_alloc(struct irq_domain *domain,
 	if (offset >= msi->nr_spis)
 		return -ENOSPC;
 
-	hwirq = msi->spi_start + offset;
+	/*
+	 * The middle-domain hwirq is the vector offset within the bank
+	 * (0-31), and that offset is what the endpoint sends as message
+	 * data: the block raises the bank's (offset)th parent SPI, i.e.
+	 * spi_start + offset on the GIC side. Classic multi-message MSI
+	 * shares one data value across vectors with the device ORing in
+	 * the vector number, and the bitmap alignment above keeps the low
+	 * bits clear for that. Programming the absolute SPI number here
+	 * (as a first version did) puts the data out of the 0-31 range,
+	 * and the write is silently dropped: no fault, no interrupt.
+	 */
 
 	/*
 	 * The doorbell is real memory (a register the endpoint writes),
@@ -127,11 +136,11 @@ static int qcom_pci_msi_domain_alloc(struct irq_domain *domain,
 
 	for (i = 0; i < nr_irqs; i++) {
 		err = qcom_pci_msi_gic_domain_alloc(domain, virq + i,
-						    hwirq + i);
+						    msi->spi_start + offset + i);
 		if (err)
 			goto err_free_parent;
 
-		irq_domain_set_hwirq_and_chip(domain, virq + i, hwirq + i,
+		irq_domain_set_hwirq_and_chip(domain, virq + i, offset + i,
 					      &qcom_pci_msi_irq_chip, msi);
 	}
 
@@ -156,7 +165,7 @@ static void qcom_pci_msi_domain_free(struct irq_domain *domain,
 	irq_domain_free_irqs_parent(domain, virq, nr_irqs);
 
 	mutex_lock(&msi->lock);
-	bitmap_release_region(msi->bm, d->hwirq - msi->spi_start,
+	bitmap_release_region(msi->bm, d->hwirq,
 			      get_count_order(nr_irqs));
 	mutex_unlock(&msi->lock);
 }
