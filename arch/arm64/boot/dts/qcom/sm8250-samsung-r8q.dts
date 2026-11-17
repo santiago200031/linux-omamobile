@@ -410,10 +410,70 @@
 	status = "okay";
 };
 
+/*
+ * MODEM-PLAN §9: point PCIe2 at the stock MSI bank. With msi-parent
+ * present, dw_pcie_host_init() leaves the DesignWare iMSI-RX off for this
+ * host; the endpoint's MSI goes through the qcom,pci-msi doorbell above.
+ * PCIe2 itself stays disabled here and is enabled by the modem overlay.
+ */
+&pcie2 {
+	msi-parent = <&pcie2_msi>;
+};
+
 &pcie0_phy {
 	vdda-phy-supply = <&vreg_l5a_0p88>;
 	vdda-pll-supply = <&vreg_l9a_1p2>;
 	status = "okay";
+};
+
+/*
+ * Modem MSI bank (MODEM-PLAN §9): the stock qcom,pci-msi doorbell at
+ * 0x17a10040 with the PCIe2 bank of 32 SPIs (0x340-0x35f, i.e. 832-863).
+ * The endpoint's MSI write is a normal translated DMA write to the
+ * doorbell; the block raises the selected SPI. PCIe2 points at this bank
+ * with msi-parent, which also keeps the DesignWare iMSI-RX off for that
+ * host (PCIe0/Wi-Fi keeps iMSI-RX, which it works on today). The node is
+ * in the base DT so the controller exists before the modem overlay
+ * enables the link.
+ */
+&soc {
+	pcie2_msi: msi-controller@17a10040 {
+		compatible = "qcom,pci-msi";
+		reg = <0x0 0x17a10040 0x0 0x4>;
+		msi-controller;
+		interrupts = <GIC_SPI 832 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 833 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 834 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 835 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 836 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 837 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 838 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 839 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 840 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 841 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 842 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 843 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 844 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 845 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 846 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 847 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 848 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 849 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 850 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 851 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 852 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 853 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 854 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 855 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 856 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 857 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 858 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 859 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 860 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 861 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 862 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 863 IRQ_TYPE_EDGE_RISING>;
+	};
 };
 
 &pcieport0 {
