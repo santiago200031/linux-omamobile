@@ -169,10 +169,19 @@ static const struct irq_domain_ops qcom_pci_msi_domain_ops = {
 
 static void qcom_pci_msi_compose_msg(struct irq_data *data, struct msi_msg *msg)
 {
-	struct qcom_pci_msi *msi = irq_data_get_irq_chip_data(data);
+	/*
+	 * Like MBI, this runs on the leaf (PCI device domain) irq_data: the
+	 * per-device chip copy carries this callback, so the bank state and
+	 * the allocated SPI live on the middle-domain irq_data, i.e.
+	 * data->parent_data. A first version of this driver read them off
+	 * data itself and oopsed on NULL chip_data in pcie_portdrv_probe's
+	 * async MSI allocation at boot (Stage 4).
+	 */
+	struct irq_data *parent = data->parent_data;
+	struct qcom_pci_msi *msi = irq_data_get_irq_chip_data(parent);
 
-	/* Like GICv2m: the data value selects the parent SPI. */
-	msg->data = data->hwirq;
+	/* Like GICv2m, the data value selects the parent SPI. */
+	msg->data = parent->hwirq;
 	msi_msg_set_addr(irq_data_get_msi_desc(data), msg, msi->doorbell);
 }
 
