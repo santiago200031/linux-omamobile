@@ -27,6 +27,7 @@
  */
 
 #include <linux/bitmap.h>
+#include <linux/debugfs.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/iommu.h>
@@ -234,6 +235,24 @@ static const struct msi_parent_ops qcom_pci_msi_parent_ops = {
 	.init_dev_msi_info	= qcom_pci_msi_init_dev_msi_info,
 };
 
+/*
+ * Offline bring-up knob (Stage 4): writing a value here performs the
+ * same 32-bit write the endpoint would do, straight from the AP. It
+ * answers "which data value raises which SPI" without a modem rebind:
+ * watch the per-vector counts in /proc/interrupts. A spurious MHI BHI
+ * interrupt is benign — its handler reads the EE and, with the device
+ * in SBL, creates the Sahara channels, which is the goal anyway.
+ */
+static int qcom_pci_msi_fire_set(void *data, u64 val)
+{
+	struct qcom_pci_msi *msi = data;
+
+	writel((u32)val, msi->base);
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(qcom_pci_msi_fire_fops, NULL,
+			 qcom_pci_msi_fire_set, "%llu\n");
+
 static const struct of_device_id qcom_pci_msi_of_match[] = {
 	{ .compatible = "qcom,pci-msi" },
 	{},
@@ -358,6 +377,9 @@ static int qcom_pci_msi_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, msi);
+
+	debugfs_create_file("qcom-pci-msi-fire", 0200, NULL, msi,
+			    &qcom_pci_msi_fire_fops);
 
 	return 0;
 }
