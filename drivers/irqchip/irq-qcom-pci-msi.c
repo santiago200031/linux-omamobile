@@ -17,11 +17,10 @@
  * DesignWare iMSI-RX off for that host (dw_pcie_host_init() only uses
  * iMSI-RX when there is no msi-parent/msi-map and no msi_init op).
  *
- * Message data convention: data_base ORed with the bank offset. Stock
- * names this bank's vectors gic_msm_pci_msi 0x10080000+i, so the base is
- * 0x10080000 for the 0x340 bank. A wrong value here is safe: the doorbell
- * is real memory, so the write either raises the wrong SPI (visible in
- * /proc/interrupts) or none at all.
+ * Message data is the GIC SPI hwirq, exactly as the downstream
+ * pci-msm-msi driver programs it. A wrong value here is safe: the
+ * doorbell is real memory, so the write either raises the wrong SPI
+ * (visible in /proc/interrupts) or none at all.
  *
  * Copyright (C) 2026 The Omarchy Mobile Authors
  */
@@ -52,7 +51,6 @@ struct qcom_pci_msi {
 	phys_addr_t	doorbell;
 	u32		spi_start;
 	u32		nr_spis;
-	u32		data_base;	/* bank prefix ORed with the vector offset */
 	unsigned long	*bm;
 	struct mutex	lock;		/* guards the vector bitmap */
 };
@@ -114,16 +112,14 @@ static int qcom_pci_msi_domain_alloc(struct irq_domain *domain,
 
 	/*
 	 * The middle-domain hwirq is the vector offset within the bank
-	 * (0-31). The endpoint sends data_base ORed with that offset and
-	 * the block raises the bank's (offset)th parent SPI, i.e.
-	 * spi_start + offset on the GIC side. Classic multi-message MSI
-	 * shares one data value across vectors with the device ORing in
-	 * the vector number, and the bitmap alignment above keeps the low
-	 * bits clear for that. Stock names the modem's ten MHI vectors
-	 * gic_msm_pci_msi 0x10080000+i and the Wi-Fi vectors 0x80000+i, so
-	 * the base is 0x80000 with the bank number in bit 28. A bare
-	 * offset or an absolute SPI number is silently dropped by the
-	 * block: no fault, no interrupt.
+	 * (0-31). The endpoint sends the GIC SPI hwirq as message data:
+	 * the block raises that SPI. This matches the downstream
+	 * pci-msm-msi driver, whose compose uses the parent (GIC) hwirq.
+	 * Classic MSI shares one data value across vectors with the
+	 * device ORing in the vector number, and the bitmap alignment
+	 * above keeps the low bits clear for that. Values that do not
+	 * decode to an allocated SPI are silently dropped: no fault,
+	 * no interrupt.
 	 */
 
 	/*
@@ -183,18 +179,16 @@ static const struct irq_domain_ops qcom_pci_msi_domain_ops = {
 static void qcom_pci_msi_compose_msg(struct irq_data *data, struct msi_msg *msg)
 {
 	/*
-	 * Like MBI, this runs on the leaf (PCI device domain) irq_data: the
-	 * per-device chip copy carries this callback, so the bank state and
-	 * the allocated SPI live on the middle-domain irq_data, i.e.
-	 * data->parent_data. A first version of this driver read them off
-	 * data itself and oopsed on NULL chip_data in pcie_portdrv_probe's
-	 * async MSI allocation at boot (Stage 4).
+	 * Like MBI, this runs on the leaf (PCI device domain) irq_data.
+	 * The message data is the GIC parent SPI hwirq, exactly as the
+	 * downstream pci-msm-msi driver programs it: middle is
+	 * data->parent_data, the GIC is one level above that.
 	 */
 	struct irq_data *parent = data->parent_data;
+	struct irq_data *gic = parent->parent_data;
 	struct qcom_pci_msi *msi = irq_data_get_irq_chip_data(parent);
 
-	/* The endpoint sends data_base ORed with the bank offset. */
-	msg->data = msi->data_base | parent->hwirq;
+	msg->data = gic->hwirq;
 	msi_msg_set_addr(irq_data_get_msi_desc(data), msg, msi->doorbell);
 }
 
@@ -350,17 +344,13 @@ static int qcom_pci_msi_probe(struct platform_device *pdev)
 	msi->nr_spis = count;
 
 	/*
-	 * The message data is data_base ORed with the bank offset. Stock
-	 * names this bank's (0x340-0x35f, the modem link) vectors
-	 * gic_msm_pci_msi 0x10080000+i, so the base is 0x10080000. Only
-	 * this bank exists in mainline; a second bank would need its own
-	 * base read off stock's interrupt list, not a formula.
+	 * Only this bank (0x340-0x35f) exists in mainline; the parent SPI
+	 * numbers come straight from the "interrupts" list.
 	 */
 	if (first != 0x340 || count != 32) {
 		dev_err(dev, "only the 0x340 bank is known\n");
 		return -EINVAL;
 	}
-	msi->data_base = 0x10080000;
 
 	msi->bm = devm_bitmap_zalloc(dev, msi->nr_spis, GFP_KERNEL);
 	if (!msi->bm)
