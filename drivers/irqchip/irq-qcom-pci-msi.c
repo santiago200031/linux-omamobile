@@ -41,6 +41,7 @@
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 
 #include <linux/irqchip/irq-msi-lib.h>
@@ -253,6 +254,29 @@ static int qcom_pci_msi_fire_set(void *data, u64 val)
 DEFINE_DEBUGFS_ATTRIBUTE(qcom_pci_msi_fire_fops, NULL,
 			 qcom_pci_msi_fire_set, "%llu\n");
 
+/*
+ * Control experiment: the GICD's own SETSPI register raises a parent SPI
+ * directly, bypassing the doorbell block. If writing an allocated SPI
+ * number here increments its /proc/interrupts count, the GIC side
+ * (parent mapping, unmask, handler) is proven and only the doorbell
+ * block is suspect. If it stays silent too, the GIC delivery itself is
+ * broken.
+ */
+#define GICD_SETSPI_NSR 0x40
+
+static void __iomem *qcom_pci_msi_gicd;
+
+static int qcom_pci_msi_setspi_set(void *data, u64 val)
+{
+	if (!qcom_pci_msi_gicd)
+		return -ENODEV;
+
+	writel((u32)val, qcom_pci_msi_gicd + GICD_SETSPI_NSR);
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(qcom_pci_msi_setspi_fops, NULL,
+			 qcom_pci_msi_setspi_set, "%llu\n");
+
 static const struct of_device_id qcom_pci_msi_of_match[] = {
 	{ .compatible = "qcom,pci-msi" },
 	{},
@@ -380,6 +404,17 @@ static int qcom_pci_msi_probe(struct platform_device *pdev)
 
 	debugfs_create_file("qcom-pci-msi-fire", 0200, NULL, msi,
 			    &qcom_pci_msi_fire_fops);
+
+	/*
+	 * The GICD base (0x17a00000) is SoC-fixed; the doorbell sits just
+	 * past its 64 KiB window at 0x17a10040, which is why the probe was
+	 * able to confirm no mainline driver owns it.
+	 */
+	if (!qcom_pci_msi_gicd)
+		qcom_pci_msi_gicd = ioremap(0x17a00000, SZ_64K);
+	if (qcom_pci_msi_gicd)
+		debugfs_create_file("qcom-pci-msi-setspi", 0200, NULL, msi,
+				    &qcom_pci_msi_setspi_fops);
 
 	return 0;
 }
