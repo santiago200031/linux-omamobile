@@ -122,7 +122,7 @@
 
 &adsp {
 	firmware-name = "qcom/sm8250/samsung/r8q/adsp.mbn";
-	status = "disabled";
+	status = "okay";
 };
 
 &apps_rsc {
@@ -165,6 +165,7 @@
 		qcom,pmic-id = "c";
 
 		vdd-s8-supply = <&vph_pwr>;
+		vdd-l1-l8-supply = <&vreg_s4a_1p8>;
 
 		vreg_s8c_1p35: smps8 {
 			regulator-name = "vreg_s8c_1p35";
@@ -216,12 +217,21 @@
 			regulator-boot-on;
 			regulator-always-on;
 		};
+
+		vreg_l8c_1p8: ldo8 {
+			regulator-name = "vreg_l8c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
 	};
 };
 
 &cdsp {
 	firmware-name = "qcom/sm8250/samsung/r8q/cdsp.mbn";
-	status = "disabled";
+	status = "okay";
 };
 
 &gmu {
@@ -233,11 +243,20 @@
 };
 
 &gpi_dma1 {
-	status = "disabled";
+	status = "okay";
 };
 
 &gpi_dma2 {
 	status = "okay";
+};
+
+&gpio_keys {
+	pinctrl-names = "default";
+	pinctrl-0 = <&vol_up_l_n>;
+
+	key-vol-up {
+		gpios = <&pm8150l_gpios 3 GPIO_ACTIVE_LOW>;
+	};
 };
 
 &gpu {
@@ -302,7 +321,7 @@
 
 &i2c11 {
 	clock-frequency = <400000>;
-	status = "disabled";
+	status = "okay";
 
 	cs35l41_right: amplifier@40 {
 		compatible = "cirrus,cs35l41";
@@ -323,6 +342,7 @@
 		cirrus,asp-sdout-hiz = <3>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "r8q";
 	};
 
 	cs35l41_left: amplifier@41 {
@@ -344,16 +364,17 @@
 		cirrus,asp-sdout-hiz = <3>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "r8q";
 	};
 };
 
 &mdss {
-	status = "disabled";
+	status = "okay";
 };
 
 &mdss_dsi0 {
 	vdda-supply = <&vreg_l9a_1p2>;
-	status = "disabled";
+	status = "okay";
 
 	panel@0 {
 		compatible = "samsung,s6e3fc3-r8q";
@@ -365,7 +386,7 @@
 		vdd3-supply = <&vreg_disp_vdd3>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&panel_reset_default &panel_te_default>;
-		status = "disabled";
+		status = "okay";
 
 		port {
 			panel_in: endpoint {
@@ -382,7 +403,7 @@
 
 &mdss_dsi0_phy {
 	vdds-supply = <&vreg_l5a_0p88>;
-	status = "disabled";
+	status = "okay";
 };
 
 &pcie0 {
@@ -415,6 +436,14 @@
 &pm8150l_gpios {
 	chg_int_default: chg-int-default-state {
 		pins = "gpio11";
+		function = "normal";
+		power-source = <0>;
+		input-enable;
+		bias-pull-up;
+	};
+
+	vol_up_l_n: vol-up-n-state {
+		pins = "gpio3";
 		function = "normal";
 		power-source = <0>;
 		input-enable;
@@ -520,6 +549,66 @@
 		bias-pull-down;
 	};
 
+	pri_tdm_active: pri-tdm-active-state {
+		sck-pins {
+			pins = "gpio138";
+			function = "mi2s0_sck";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data0-pins {
+			pins = "gpio139";
+			function = "mi2s0_data0";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		ws-pins {
+			pins = "gpio141";
+			function = "mi2s0_ws";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data1-pins {
+			pins = "gpio140";
+			function = "mi2s0_data1";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	pri_tdm_sleep: pri-tdm-sleep-state {
+		sck-pins {
+			pins = "gpio138";
+			function = "mi2s0_sck";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		data0-pins {
+			pins = "gpio139";
+			function = "mi2s0_data0";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		ws-pins {
+			pins = "gpio141";
+			function = "mi2s0_ws";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		data1-pins {
+			pins = "gpio140";
+			function = "mi2s0_data1";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
 	cam_tele_active: cam-tele-active-state {
 		pins = "gpio78", "gpio135";
 		function = "gpio";
@@ -606,29 +695,35 @@
 };
 
 &q6afedai {
-	dai@38 {
-		reg = <TERTIARY_TDM_RX_0>;
-		qcom,tdm-sync-mode = <1>;
+	dai@18 {
+		reg = <PRIMARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <0>;
 		qcom,tdm-sync-src = <1>;
 		qcom,tdm-data-out = <0>;
-		qcom,tdm-invert-sync = <1>;
+		qcom,tdm-invert-sync = <0>;
 		qcom,tdm-data-delay = <1>;
 		qcom,tdm-data-align = <0>;
 	};
 };
 
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+};
+
 &slpi {
 	firmware-name = "qcom/sm8250/samsung/r8q/slpi.mbn";
-	status = "disabled";
+	status = "okay";
 };
 
 &sound {
 	compatible = "qcom,sm8250-sndcard";
 	model = "Samsung-Galaxy-S20-FE";
 	pinctrl-names = "default", "sleep";
-	pinctrl-0 = <&tert_tdm_active>;
-	pinctrl-1 = <&tert_tdm_sleep>;
-	status = "disabled";
+	pinctrl-0 = <&pri_tdm_active>;
+	pinctrl-1 = <&pri_tdm_sleep>;
+	status = "okay";
 
 	mm1-dai-link {
 		link-name = "MultiMedia1";
@@ -639,13 +734,13 @@
 	};
 
 	tertiary-tdm-rx-dai-link {
-		link-name = "Tertiary TDM Playback";
+		link-name = "Primary TDM Playback";
 
 		cpu {
-			sound-dai = <&q6afedai TERTIARY_TDM_RX_0>;
-			dai-tdm-slot-num = <2>;
+			sound-dai = <&q6afedai PRIMARY_TDM_RX_0>;
+			dai-tdm-slot-num = <4>;
 			dai-tdm-slot-width = <32>;
-			dai-tdm-slot-rx-mask = <1 1>;
+			dai-tdm-slot-rx-mask = <1 1 0 0>;
 		};
 
 		platform {
@@ -673,14 +768,9 @@
 	};
 };
 
-/*
- * Camera: the ISP (CAMSS) and its CSI-PHYs are fed by the camera clock
- * controller (CAMCC) and the two CSIPHY rails. The nodes stay disabled here
- * and device/r8q/overlays/camera.dtso turns them on one boot at a time, so a
- * camera problem cannot keep the phone from booting.
- */
+/* Camera: the ISP (CAMSS) and its CSI-PHYs are fed by CAMCC and CSIPHY rails. */
 &camss {
-	status = "disabled";
+	status = "okay";
 
 	vdda-phy-supply = <&vreg_l5a_0p88>;
 	vdda-pll-supply = <&vreg_l9a_1p2>;
@@ -706,7 +796,7 @@
  * analog and digital rails sit behind the switched LDO enabled by GPIO135.
  */
 &i2c10 {
-	status = "disabled";
+	status = "okay";
 
 	hi847: camera@21 {
 		compatible = "hynix,hi847";
@@ -731,7 +821,7 @@
 		 */
 		power-domains = <&camcc TITAN_TOP_GDSC>;
 
-		status = "disabled";
+		status = "okay";
 
 		port {
 			hi847_out: endpoint {
