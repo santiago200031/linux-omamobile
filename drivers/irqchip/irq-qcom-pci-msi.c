@@ -17,12 +17,11 @@
  * DesignWare iMSI-RX off for that host (dw_pcie_host_init() only uses
  * iMSI-RX when there is no msi-parent/msi-map and no msi_init op).
  *
- * Message data convention: like GICv2m, data is the parent SPI number
- * (spi_start + index). If hardware tests show the block expects the bare
- * index instead, only qcom_pci_msi_compose_msg() needs to change; allocation
- * and the parent mapping stay the same. A wrong value here is safe: the
- * doorbell is real memory, so the write either raises the wrong SPI (visible
- * in /proc/interrupts) or none at all.
+ * Message data convention: data_base ORed with the bank offset. Stock
+ * names this bank's vectors gic_msm_pci_msi 0x10080000+i, so the base is
+ * 0x10080000 for the 0x340 bank. A wrong value here is safe: the doorbell
+ * is real memory, so the write either raises the wrong SPI (visible in
+ * /proc/interrupts) or none at all.
  *
  * Copyright (C) 2026 The Omarchy Mobile Authors
  */
@@ -51,6 +50,7 @@ struct qcom_pci_msi {
 	phys_addr_t	doorbell;
 	u32		spi_start;
 	u32		nr_spis;
+	u32		data_base;	/* bank prefix ORed with the vector offset */
 	unsigned long	*bm;
 	struct mutex	lock;		/* guards the vector bitmap */
 };
@@ -112,14 +112,16 @@ static int qcom_pci_msi_domain_alloc(struct irq_domain *domain,
 
 	/*
 	 * The middle-domain hwirq is the vector offset within the bank
-	 * (0-31), and that offset is what the endpoint sends as message
-	 * data: the block raises the bank's (offset)th parent SPI, i.e.
+	 * (0-31). The endpoint sends data_base ORed with that offset and
+	 * the block raises the bank's (offset)th parent SPI, i.e.
 	 * spi_start + offset on the GIC side. Classic multi-message MSI
 	 * shares one data value across vectors with the device ORing in
 	 * the vector number, and the bitmap alignment above keeps the low
-	 * bits clear for that. Programming the absolute SPI number here
-	 * (as a first version did) puts the data out of the 0-31 range,
-	 * and the write is silently dropped: no fault, no interrupt.
+	 * bits clear for that. Stock names the modem's ten MHI vectors
+	 * gic_msm_pci_msi 0x10080000+i and the Wi-Fi vectors 0x80000+i, so
+	 * the base is 0x80000 with the bank number in bit 28. A bare
+	 * offset or an absolute SPI number is silently dropped by the
+	 * block: no fault, no interrupt.
 	 */
 
 	/*
@@ -189,8 +191,8 @@ static void qcom_pci_msi_compose_msg(struct irq_data *data, struct msi_msg *msg)
 	struct irq_data *parent = data->parent_data;
 	struct qcom_pci_msi *msi = irq_data_get_irq_chip_data(parent);
 
-	/* Like GICv2m, the data value selects the parent SPI. */
-	msg->data = parent->hwirq;
+	/* The endpoint sends data_base ORed with the bank offset. */
+	msg->data = msi->data_base | parent->hwirq;
 	msi_msg_set_addr(irq_data_get_msi_desc(data), msg, msi->doorbell);
 }
 
@@ -303,6 +305,19 @@ static int qcom_pci_msi_probe(struct platform_device *pdev)
 
 	msi->spi_start = first;
 	msi->nr_spis = count;
+
+	/*
+	 * The message data is data_base ORed with the bank offset. Stock
+	 * names this bank's (0x340-0x35f, the modem link) vectors
+	 * gic_msm_pci_msi 0x10080000+i, so the base is 0x10080000. Only
+	 * this bank exists in mainline; a second bank would need its own
+	 * base read off stock's interrupt list, not a formula.
+	 */
+	if (first != 0x340 || count != 32) {
+		dev_err(dev, "only the 0x340 bank is known\n");
+		return -EINVAL;
+	}
+	msi->data_base = 0x10080000;
 
 	msi->bm = devm_bitmap_zalloc(dev, msi->nr_spis, GFP_KERNEL);
 	if (!msi->bm)
