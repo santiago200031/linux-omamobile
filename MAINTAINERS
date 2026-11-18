@@ -22429,6 +22429,13 @@ F:	Documentation/devicetree/bindings/clock/qcom,*
 F:	drivers/clk/qcom/
 F:	include/dt-bindings/clock/qcom,*
 
+QUALCOMM PCIe MSI CONTROLLER
+M:	Santiago Villavicencio <villavicencioandrs@gmail.com>
+L:	linux-arm-msm@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/interrupt-controller/qcom,pci-msi.yaml
+F:	drivers/irqchip/irq-qcom-pci-msi.c
+
 QUALCOMM CLOUD AI (QAIC) DRIVER
 M:	Jeff Hugo <jeff.hugo@oss.qualcomm.com>
 R:	Carl Vanderlip <carl.vanderlip@oss.qualcomm.com>
