@@ -457,6 +457,10 @@ static const struct mhi_pci_dev_info mhi_samsung_r8q_sdx55_info = {
 	.dma_data_width = 32,
 	.mru_default = 32768,
 	.sideband_wake = false,
+	/* The first M3 after the mission ports appear lands while the AMSS
+	 * link is still settling and is followed by a Completion Timeout and
+	 * a link reset; the reference port disables M3 for the same reason. */
+	.no_m3 = true,
 };
 
 static const struct mhi_pci_dev_info mhi_qcom_sdx35_info = {
