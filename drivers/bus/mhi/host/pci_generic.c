@@ -431,10 +431,6 @@ static const struct mhi_channel_config mhi_samsung_r8q_sdx55_channels[] = {
 	MHI_CHANNEL_CONFIG_DL(33, "DUN", 64, 3),
 	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 1),
 	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 1),
-	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
-	MHI_CHANNEL_CONFIG_DL(47, "IP_SW0", 64, 3),
-	MHI_CHANNEL_CONFIG_HW_UL(100, "IP_HW0", 128, 4),
-	MHI_CHANNEL_CONFIG_HW_DL(101, "IP_HW0", 128, 5),
 };
 
 static struct mhi_event_config mhi_samsung_r8q_sdx55_events[] = {
@@ -443,8 +439,6 @@ static struct mhi_event_config mhi_samsung_r8q_sdx55_events[] = {
 	MHI_EVENT_CONFIG_SW_DATA(1, 256),
 	MHI_EVENT_CONFIG_SW_DATA(2, 256),
 	MHI_EVENT_CONFIG_SW_DATA(3, 256),
-	MHI_EVENT_CONFIG_HW_DATA(4, 1024, 100),
-	MHI_EVENT_CONFIG_HW_DATA(5, 2048, 101),
 };
 
 static const struct mhi_controller_config mhi_samsung_r8q_sdx55_config = {
