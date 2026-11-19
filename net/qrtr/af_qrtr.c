@@ -350,7 +350,8 @@ static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 	int rc, confirm_rx;
 
 	mutex_lock(&node->ep_lock);
-	if (!node->hello_sent && type != QRTR_TYPE_HELLO) {
+	if (!node->hello_sent && type != QRTR_TYPE_HELLO &&
+	    READ_ONCE(node->nid) == QRTR_EP_NID_AUTO) {
 		mutex_unlock(&node->ep_lock);
 		kfree_skb(skb);
 		return -EAGAIN;
