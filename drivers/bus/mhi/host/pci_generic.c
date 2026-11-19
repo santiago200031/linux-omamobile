@@ -47,6 +47,7 @@
  * @sideband_wake: Devices using dedicated sideband GPIO for wakeup instead
  *		   of inband wake support (such as sdx24)
  * @no_m3: M3 not supported
+ * @no_m2: Keep device wake asserted to prevent M1/M2 low-power transitions
  * @no_aspm: Disable PCIe ASPM/L1ss link states before saving PCI state
  * @reset_on_remove: Set true for devices that require SoC during driver removal
  */
@@ -63,6 +64,7 @@ struct mhi_pci_dev_info {
 	unsigned int mru_default;
 	bool sideband_wake;
 	bool no_m3;
+	bool no_m2;
 	bool no_aspm;
 	bool reset_on_remove;
 };
@@ -474,6 +476,12 @@ static const struct mhi_pci_dev_info mhi_samsung_r8q_sdx55_info = {
 	 * link is still settling and is followed by a Completion Timeout and
 	 * a link reset; the reference port disables M3 for the same reason. */
 	.no_m3 = true,
+	/*
+	 * SDX55M firmware enters M1/M2 shortly after asserting mdm2ap_status
+	 * and gates its PCIe clocks even with ASPM/L1ss disabled, causing
+	 * RxErr/CmpltTO and Link Down. Keep MHI_DEV_WAKE_DB asserted.
+	 */
+	.no_m2 = true,
 	/*
 	 * pcie-qcom enables PCIE_LINK_STATE_ALL, including L0s (unsupported by
 	 * stock DT qcom,no-l0s-supported) and L1ss, causing RxErr/CmpltTO.
@@ -1474,6 +1482,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	mhi_cntrl->fw_image = info->fw;
 	mhi_cntrl->edl_image = info->edl;
 	mhi_cntrl->no_m3 = info->no_m3;
+	mhi_cntrl->no_m2 = info->no_m2;
 
 	mhi_cntrl->read_reg = mhi_pci_read_reg;
 	mhi_cntrl->write_reg = mhi_pci_write_reg;
