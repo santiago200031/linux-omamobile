@@ -352,7 +352,8 @@ void mhi_pm_m1_transition(struct mhi_controller *mhi_cntrl)
 
 		/* If there are any pending resources, exit M2 immediately */
 		if (unlikely(atomic_read(&mhi_cntrl->pending_pkts) ||
-			     atomic_read(&mhi_cntrl->dev_wake))) {
+			     atomic_read(&mhi_cntrl->dev_wake) ||
+			     mhi_cntrl->no_m2)) {
 			dev_dbg(dev,
 				"Exiting M2, pending_pkts: %d dev_wake: %d\n",
 				atomic_read(&mhi_cntrl->pending_pkts),
@@ -1178,7 +1179,7 @@ static void mhi_assert_dev_wake(struct mhi_controller *mhi_cntrl, bool force)
 		spin_lock_irqsave(&mhi_cntrl->wlock, flags);
 		atomic_inc(&mhi_cntrl->dev_wake);
 		if (MHI_WAKE_DB_FORCE_SET_VALID(mhi_cntrl->pm_state) &&
-		    !mhi_cntrl->wake_set) {
+		    (!mhi_cntrl->wake_set || mhi_cntrl->pm_state == MHI_PM_M2)) {
 			mhi_write_db(mhi_cntrl, mhi_cntrl->wake_db, 1);
 			mhi_cntrl->wake_set = true;
 		}
@@ -1218,7 +1219,7 @@ static void mhi_deassert_dev_wake(struct mhi_controller *mhi_cntrl,
 	spin_lock_irqsave(&mhi_cntrl->wlock, flags);
 	if ((atomic_dec_return(&mhi_cntrl->dev_wake) == 0) &&
 	    MHI_WAKE_DB_CLEAR_VALID(mhi_cntrl->pm_state) && !override &&
-	    mhi_cntrl->wake_set) {
+	    !mhi_cntrl->no_m2 && mhi_cntrl->wake_set) {
 		mhi_write_db(mhi_cntrl, mhi_cntrl->wake_db, 0);
 		mhi_cntrl->wake_set = false;
 	}

@@ -379,6 +379,7 @@ struct mhi_controller_config {
  * @fbc_download: MHI host needs to do complete image transfer (optional)
  * @wake_set: Device wakeup set flag
  * @no_m3: Device doesn't support M3 state
+ * @no_m2: Keep device wake asserted so device stays out of M1/M2 states
  * @irq_flags: irq flags passed to request_irq (optional)
  * @mru: the default MRU for the MHI device
  *
@@ -465,6 +466,7 @@ struct mhi_controller {
 	bool fbc_download;
 	bool wake_set;
 	bool no_m3;
+	bool no_m2;
 	unsigned long irq_flags;
 	u32 mru;
 };
