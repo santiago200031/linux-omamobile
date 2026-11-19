@@ -172,6 +172,36 @@ struct mhi_pci_dev_info {
 		.doorbell_mode_switch = false,		\
 	}
 
+#define MHI_CHANNEL_CONFIG_UL_SBL_AMSS(ch_num, ch_name, el_count, ev_ring) \
+	{						\
+		.num = ch_num,				\
+		.name = ch_name,			\
+		.num_elements = el_count,		\
+		.event_ring = ev_ring,			\
+		.dir = DMA_TO_DEVICE,			\
+		.ee_mask = BIT(MHI_EE_SBL) | BIT(MHI_EE_AMSS),	\
+		.pollcfg = 0,				\
+		.doorbell = MHI_DB_BRST_DISABLE,	\
+		.lpm_notify = false,			\
+		.offload_channel = false,		\
+		.doorbell_mode_switch = false,		\
+	}						\
+
+#define MHI_CHANNEL_CONFIG_DL_SBL_AMSS(ch_num, ch_name, el_count, ev_ring) \
+	{						\
+		.num = ch_num,				\
+		.name = ch_name,			\
+		.num_elements = el_count,		\
+		.event_ring = ev_ring,			\
+		.dir = DMA_FROM_DEVICE,			\
+		.ee_mask = BIT(MHI_EE_SBL) | BIT(MHI_EE_AMSS),	\
+		.pollcfg = 0,				\
+		.doorbell = MHI_DB_BRST_DISABLE,	\
+		.lpm_notify = false,			\
+		.offload_channel = false,		\
+		.doorbell_mode_switch = false,		\
+	}						\
+
 #define MHI_CHANNEL_CONFIG_UL_FP(ch_num, ch_name, el_count, ev_ring) \
 	{						\
 		.num = ch_num,				\
@@ -421,8 +451,17 @@ static const struct mhi_pci_dev_info mhi_qcom_sdx55_info = {
 };
 
 static const struct mhi_channel_config mhi_samsung_r8q_sdx55_channels[] = {
-	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 128, 1),
-	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 128, 1),
+	/*
+	 * apps.mbn's remotefs_sahara uses the SAHARA channels in AMSS to
+	 * stream subsystem crash dumps (Sahara memory-debug mode). With
+	 * SBL-only masks the MHI core tears the channels down at the
+	 * SBL -> AMSS transition, the remotefs_sahara transmit fails, and
+	 * apps.mbn asserts (remotefs_sahara.c:850, captured through
+	 * MHI_CMD_SFR_CFG on 2026-11-19), resetting the whole modem about
+	 * 22 s after mission mode. Stock keeps the channels valid in AMSS.
+	 */
+	MHI_CHANNEL_CONFIG_UL_SBL_AMSS(2, "SAHARA", 128, 1),
+	MHI_CHANNEL_CONFIG_DL_SBL_AMSS(3, "SAHARA", 128, 1),
 	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 64, 1),
 	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 64, 3),
 	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 1),
