@@ -511,6 +511,8 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 
+	mhi_init_sfr(mhi_cntrl);
+
 	/*
 	 * The MHI devices are only created when the client device switches its
 	 * Execution Environment (EE) to either SBL or AMSS states
@@ -589,6 +591,20 @@ skip_mhi_reset:
 	mutex_unlock(&mhi_cntrl->pm_mutex);
 	dev_dbg(dev, "Waiting for all pending threads to complete\n");
 	wake_up_all(&mhi_cntrl->state_event);
+
+	if (mhi_cntrl->mhi_sfr && mhi_cntrl->mhi_sfr->buf_addr) {
+		struct mhi_sfr_info *sfr_info = mhi_cntrl->mhi_sfr;
+
+		memcpy(sfr_info->str, sfr_info->buf_addr, sfr_info->len);
+		sfr_info->str[sfr_info->len - 1] = '\0';
+		if (sfr_info->str[0])
+			dev_err(dev, "MHI SFR failure reason: %s\n", sfr_info->str);
+		else
+			dev_info(dev, "MHI SFR buffer empty at disable\n");
+		dma_free_coherent(mhi_cntrl->cntrl_dev, sfr_info->len,
+				  sfr_info->buf_addr, sfr_info->dma_addr);
+		sfr_info->buf_addr = NULL;
+	}
 
 	/*
 	 * Only destroy the 'struct device' for channels if indicated by the
@@ -746,6 +762,20 @@ static void mhi_pm_sys_error_transition(struct mhi_controller *mhi_cntrl)
 	mutex_unlock(&mhi_cntrl->pm_mutex);
 	dev_dbg(dev, "Waiting for all pending threads to complete\n");
 	wake_up_all(&mhi_cntrl->state_event);
+
+	if (mhi_cntrl->mhi_sfr && mhi_cntrl->mhi_sfr->buf_addr) {
+		struct mhi_sfr_info *sfr_info = mhi_cntrl->mhi_sfr;
+
+		memcpy(sfr_info->str, sfr_info->buf_addr, sfr_info->len);
+		sfr_info->str[sfr_info->len - 1] = '\0';
+		if (sfr_info->str[0])
+			dev_err(dev, "MHI SFR failure reason: %s\n", sfr_info->str);
+		else
+			dev_info(dev, "MHI SFR buffer empty at disable\n");
+		dma_free_coherent(mhi_cntrl->cntrl_dev, sfr_info->len,
+				  sfr_info->buf_addr, sfr_info->dma_addr);
+		sfr_info->buf_addr = NULL;
+	}
 
 	dev_dbg(dev, "Reset all active channels and remove MHI devices\n");
 	device_for_each_child(&mhi_cntrl->mhi_dev->dev, NULL, mhi_destroy_device);

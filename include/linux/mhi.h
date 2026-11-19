@@ -407,8 +407,10 @@ struct mhi_controller {
 	size_t sbl_size;
 	size_t seg_len;
 	size_t reg_len;
+	size_t sfr_len;
 	struct image_info *fbc_image;
 	struct image_info *rddm_image;
+	struct mhi_sfr_info *mhi_sfr;
 	struct mhi_chan *mhi_chan;
 	struct list_head lpm_chans;
 	int *irq;

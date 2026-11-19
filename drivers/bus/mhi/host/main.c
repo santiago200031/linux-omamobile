@@ -775,6 +775,8 @@ static void mhi_process_cmd_completion(struct mhi_controller *mhi_cntrl,
 	struct mhi_ring *mhi_ring = &cmd_ring->ring;
 	struct mhi_ring_element *cmd_pkt;
 	struct mhi_chan *mhi_chan;
+	struct mhi_sfr_info *sfr_info;
+	enum mhi_cmd_type type;
 	u32 chan;
 
 	if (!is_valid_ring_ptr(mhi_ring, ptr)) {
@@ -784,6 +786,17 @@ static void mhi_process_cmd_completion(struct mhi_controller *mhi_cntrl,
 	}
 
 	cmd_pkt = mhi_to_virtual(mhi_ring, ptr);
+
+	type = MHI_TRE_GET_CMD_TYPE(cmd_pkt);
+	if (type == MHI_CMD_SFR_CFG) {
+		sfr_info = mhi_cntrl->mhi_sfr;
+		if (sfr_info) {
+			sfr_info->ccs = MHI_TRE_GET_EV_CODE(tre);
+			complete(&sfr_info->completion);
+		}
+		mhi_del_ring_element(mhi_cntrl, mhi_ring);
+		return;
+	}
 
 	chan = MHI_TRE_GET_CMD_CHID(cmd_pkt);
 
@@ -1295,6 +1308,11 @@ int mhi_send_cmd(struct mhi_controller *mhi_cntrl,
 		cmd_tre->ptr = MHI_TRE_CMD_START_PTR;
 		cmd_tre->dword[0] = MHI_TRE_CMD_START_DWORD0;
 		cmd_tre->dword[1] = MHI_TRE_CMD_START_DWORD1(chan);
+		break;
+	case MHI_CMD_SFR_CFG:
+		cmd_tre->ptr = MHI_TRE_CMD_SFR_CFG_PTR(mhi_cntrl->mhi_sfr->dma_addr);
+		cmd_tre->dword[0] = MHI_TRE_CMD_SFR_CFG_DWORD0(mhi_cntrl->mhi_sfr->len - 1);
+		cmd_tre->dword[1] = MHI_TRE_CMD_SFR_CFG_DWORD1;
 		break;
 	default:
 		dev_err(dev, "Command not supported\n");

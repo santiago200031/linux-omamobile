@@ -1483,6 +1483,8 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	mhi_cntrl->edl_image = info->edl;
 	mhi_cntrl->no_m3 = info->no_m3;
 	mhi_cntrl->no_m2 = info->no_m2;
+	if (of_machine_is_compatible("samsung,r8q"))
+		mhi_cntrl->sfr_len = 256;
 
 	mhi_cntrl->read_reg = mhi_pci_read_reg;
 	mhi_cntrl->write_reg = mhi_pci_write_reg;

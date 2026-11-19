@@ -29,6 +29,15 @@ struct bhi_vec_entry {
 	__le64 size;
 };
 
+struct mhi_sfr_info {
+	void *buf_addr;
+	dma_addr_t dma_addr;
+	size_t len;
+	char *str;
+	enum mhi_ev_ccs ccs;
+	struct completion completion;
+};
+
 enum mhi_fw_load_type {
 	MHI_FW_LOAD_BHI,	/* BHI only in PBL */
 	MHI_FW_LOAD_BHIE,	/* BHIe only in PBL */
@@ -385,6 +394,7 @@ void mhi_ring_chan_db(struct mhi_controller *mhi_cntrl,
 
 /* Initialization methods */
 int mhi_init_mmio(struct mhi_controller *mhi_cntrl);
+int mhi_init_sfr(struct mhi_controller *mhi_cntrl);
 int mhi_rddm_prepare(struct mhi_controller *mhi_cntrl,
 		      struct image_info *img_info);
 void mhi_fw_load_handler(struct mhi_controller *mhi_cntrl);
