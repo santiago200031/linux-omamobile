@@ -47,6 +47,7 @@
  * @sideband_wake: Devices using dedicated sideband GPIO for wakeup instead
  *		   of inband wake support (such as sdx24)
  * @no_m3: M3 not supported
+ * @no_aspm: Disable PCIe ASPM/L1ss link states before saving PCI state
  * @reset_on_remove: Set true for devices that require SoC during driver removal
  */
 struct mhi_pci_dev_info {
@@ -62,6 +63,7 @@ struct mhi_pci_dev_info {
 	unsigned int mru_default;
 	bool sideband_wake;
 	bool no_m3;
+	bool no_aspm;
 	bool reset_on_remove;
 };
 
@@ -465,6 +467,11 @@ static const struct mhi_pci_dev_info mhi_samsung_r8q_sdx55_info = {
 	 * link is still settling and is followed by a Completion Timeout and
 	 * a link reset; the reference port disables M3 for the same reason. */
 	.no_m3 = true,
+	/*
+	 * pcie-qcom enables PCIE_LINK_STATE_ALL, including L0s (unsupported by
+	 * stock DT qcom,no-l0s-supported) and L1ss, causing RxErr/CmpltTO.
+	 */
+	.no_aspm = true,
 };
 
 static const struct mhi_pci_dev_info mhi_qcom_sdx35_info = {
@@ -1490,6 +1497,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		return err;
 
 	pci_set_drvdata(pdev, mhi_pdev);
+
+	if (info->no_aspm)
+		pci_disable_link_state(pdev, PCIE_LINK_STATE_ALL);
 
 	/* Have stored pci confspace at hand for restore in sudden PCI error.
 	 * cache the state locally and discard the PCI core one.
