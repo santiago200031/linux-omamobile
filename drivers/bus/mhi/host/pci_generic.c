@@ -417,24 +417,34 @@ static const struct mhi_pci_dev_info mhi_qcom_sdx55_info = {
 };
 
 static const struct mhi_channel_config mhi_samsung_r8q_sdx55_channels[] = {
-	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 32, 0),
-	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 32, 0),
-	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
-	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
-	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 0),
-	MHI_CHANNEL_CONFIG_DL(13, "MBIM", 4, 0),
-	MHI_CHANNEL_CONFIG_UL(14, "QMI", 4, 0),
-	MHI_CHANNEL_CONFIG_DL(15, "QMI", 4, 0),
+	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 128, 1),
+	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 128, 1),
+	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 64, 1),
+	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 64, 3),
+	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 1),
+	MHI_CHANNEL_CONFIG_DL(13, "MBIM", 4, 2),
+	MHI_CHANNEL_CONFIG_UL(14, "QMI", 64, 1),
+	MHI_CHANNEL_CONFIG_DL(15, "QMI", 64, 2),
 	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 64, 2),
 	MHI_CHANNEL_CONFIG_DL(21, "IPCR", 64, 2),
-	MHI_CHANNEL_CONFIG_UL(32, "DUN", 32, 0),
-	MHI_CHANNEL_CONFIG_DL(33, "DUN", 32, 0),
-	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 0),
-	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 0),
+	MHI_CHANNEL_CONFIG_UL(32, "DUN", 64, 3),
+	MHI_CHANNEL_CONFIG_DL(33, "DUN", 64, 3),
+	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 1),
+	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 1),
 	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
 	MHI_CHANNEL_CONFIG_DL(47, "IP_SW0", 64, 3),
 	MHI_CHANNEL_CONFIG_HW_UL(100, "IP_HW0", 128, 4),
 	MHI_CHANNEL_CONFIG_HW_DL(101, "IP_HW0", 128, 5),
+};
+
+static struct mhi_event_config mhi_samsung_r8q_sdx55_events[] = {
+	/* Stock r8q DT dedicates ER0 to control events and ER1..3 to SW data */
+	MHI_EVENT_CONFIG_CTRL(0, 32),
+	MHI_EVENT_CONFIG_SW_DATA(1, 256),
+	MHI_EVENT_CONFIG_SW_DATA(2, 256),
+	MHI_EVENT_CONFIG_SW_DATA(3, 256),
+	MHI_EVENT_CONFIG_HW_DATA(4, 1024, 100),
+	MHI_EVENT_CONFIG_HW_DATA(5, 2048, 101),
 };
 
 static const struct mhi_controller_config mhi_samsung_r8q_sdx55_config = {
@@ -443,8 +453,8 @@ static const struct mhi_controller_config mhi_samsung_r8q_sdx55_config = {
 	.ready_timeout_ms = 50000,
 	.num_channels = ARRAY_SIZE(mhi_samsung_r8q_sdx55_channels),
 	.ch_cfg = mhi_samsung_r8q_sdx55_channels,
-	.num_events = ARRAY_SIZE(modem_qcom_v1_mhi_events),
-	.event_cfg = modem_qcom_v1_mhi_events,
+	.num_events = ARRAY_SIZE(mhi_samsung_r8q_sdx55_events),
+	.event_cfg = mhi_samsung_r8q_sdx55_events,
 };
 
 static const struct mhi_pci_dev_info mhi_samsung_r8q_sdx55_info = {
