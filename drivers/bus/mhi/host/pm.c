@@ -399,6 +399,8 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 	int i, ret;
 	u32 chdb_off, erdb_off;
 	void __iomem *base = mhi_cntrl->regs;
+	void __iomem *new_wake_db;
+	unsigned long flags;
 
 	dev_dbg(dev, "Processing Mission Mode transition\n");
 
@@ -422,33 +424,48 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 	mhi_cntrl->status_cb(mhi_cntrl, MHI_CB_EE_MISSION_MODE);
 	mhi_uevent_notify(mhi_cntrl, mhi_cntrl->ee);
 
-	/* Force MHI to be in M0 state before continuing */
-	ret = __mhi_device_get_sync(mhi_cntrl);
-	if (ret)
-		return ret;
-
 	/*
-	 * Re-read doorbell offsets: during SBL-to-AMSS transition the device
-	 * may change CHDBOFF/ERDBOFF.  Only update doorbell addresses in our
-	 * channel and event ring structs -- do NOT re-write device registers
-	 * (CCABAP, ECABAP, MHICFG, etc.) to avoid disrupting AMSS.
+	 * Re-read doorbell offsets before __mhi_device_get_sync(): during
+	 * SBL-to-AMSS transition the device may change CHDBOFF/ERDBOFF, and
+	 * __mhi_device_get_sync() writes wake_db. Updating wake_db first
+	 * prevents ringing the stale SBL offset (which lands on a regular
+	 * channel doorbell in AMSS). Only update host structs -- do NOT
+	 * re-write device registers (CCABAP, ECABAP, MHICFG, etc.).
 	 */
 	ret = mhi_read_reg(mhi_cntrl, base, CHDBOFF, &chdb_off);
 	if (ret) {
 		dev_err(dev, "Failed to read CHDBOFF in mission mode: %d\n", ret);
-		read_lock_bh(&mhi_cntrl->pm_lock);
-		goto error_mission_mode;
+		return ret;
+	}
+
+	if (chdb_off >= mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB)) {
+		dev_err(dev, "Mission mode CHDBOFF 0x%x out of range: 0x%zx\n",
+			chdb_off, mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB));
+		return -ERANGE;
 	}
 
 	ret = mhi_read_reg(mhi_cntrl, base, ERDBOFF, &erdb_off);
 	if (ret) {
 		dev_err(dev, "Failed to read ERDBOFF in mission mode: %d\n", ret);
-		read_lock_bh(&mhi_cntrl->pm_lock);
-		goto error_mission_mode;
+		return ret;
+	}
+
+	if (erdb_off >= mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings)) {
+		dev_err(dev, "Mission mode ERDBOFF 0x%x out of range: 0x%zx\n",
+			erdb_off, mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings));
+		return -ERANGE;
 	}
 
 	dev_info(dev, "Mission mode doorbell offsets: CHDBOFF=0x%x ERDBOFF=0x%x\n",
 		 chdb_off, erdb_off);
+
+	new_wake_db = base + chdb_off + (8 * MHI_DEV_WAKE_DB);
+	spin_lock_irqsave(&mhi_cntrl->wlock, flags);
+	if (mhi_cntrl->wake_db != new_wake_db) {
+		mhi_cntrl->wake_db = new_wake_db;
+		mhi_cntrl->wake_set = false;
+	}
+	spin_unlock_irqrestore(&mhi_cntrl->wlock, flags);
 
 	for (i = 0; i < mhi_cntrl->max_chan; i++)
 		mhi_cntrl->mhi_chan[i].tre_ring.db_addr =
@@ -459,6 +476,11 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 		if (!mhi_event->offload_ev)
 			mhi_event->ring.db_addr =
 				base + erdb_off + i * sizeof(u64);
+
+	/* Force MHI to be in M0 state before continuing */
+	ret = __mhi_device_get_sync(mhi_cntrl);
+	if (ret)
+		return ret;
 
 	read_lock_bh(&mhi_cntrl->pm_lock);
 
