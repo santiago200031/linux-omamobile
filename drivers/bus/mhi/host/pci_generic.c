@@ -460,7 +460,14 @@ static const struct mhi_pci_dev_info mhi_samsung_r8q_sdx55_info = {
 	.edl_trigger = true,
 	.config = &mhi_samsung_r8q_sdx55_config,
 	.bar_num = MHI_PCI_DEFAULT_BAR_NUM,
-	.dma_data_width = 32,
+	/*
+	 * SDX55M apps.mbn caps its static PCIe outbound ATU space at 0x3fffd000
+	 * (1 GiB - 12 KiB) and truncates the MHI window size (limit - base + 1)
+	 * to u32. With a 32-bit mask, 0..0xffffffff wraps size to 0 and top-down
+	 * dma-iommu allocations land at 0xffff0000+ outside the ATU; 29 bits
+	 * (0x1fffffff) avoids overflow and keeps all IOVAs inside 1 GiB.
+	 */
+	.dma_data_width = 29,
 	.mru_default = 32768,
 	.sideband_wake = false,
 	/* The first M3 after the mission ports appear lands while the AMSS
