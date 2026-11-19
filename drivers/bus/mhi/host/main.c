@@ -489,6 +489,30 @@ irqreturn_t mhi_irq_handler(int irq_number, void *dev)
 	return IRQ_HANDLED;
 }
 
+/**
+ * mhi_poll_event_rings - Poll all event rings for pending events
+ * @mhi_cntrl: MHI controller
+ *
+ * MSI workaround: manually check each event ring and schedule its
+ * processing tasklet if events are pending. Use this from a timer
+ * or workqueue when MSI delivery is unreliable.
+ */
+void mhi_poll_event_rings(struct mhi_controller *mhi_cntrl)
+{
+	struct mhi_event *mhi_event = mhi_cntrl->mhi_event;
+	int i;
+
+	if (!mhi_cntrl->mhi_ctxt)
+		return;
+
+	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++) {
+		if (mhi_event->offload_ev)
+			continue;
+		mhi_irq_handler(0, mhi_event);
+	}
+}
+EXPORT_SYMBOL_GPL(mhi_poll_event_rings);
+
 irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
 {
 	struct mhi_controller *mhi_cntrl = priv;

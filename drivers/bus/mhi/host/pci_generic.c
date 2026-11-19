@@ -18,6 +18,8 @@
 #include <linux/timer.h>
 #include <linux/workqueue.h>
 
+#include "internal.h"
+
 #define MHI_PCI_DEFAULT_BAR_NUM 0
 
 #define MHI_POST_RESET_DELAY_MS 2000
@@ -50,6 +52,7 @@
  * @no_m2: Keep device wake asserted to prevent M1/M2 low-power transitions
  * @no_aspm: Disable PCIe ASPM/L1ss link states before saving PCI state
  * @reset_on_remove: Set true for devices that require SoC during driver removal
+ * @poll_events: Poll event rings instead of relying on MSI delivery
  */
 struct mhi_pci_dev_info {
 	const struct mhi_controller_config *config;
@@ -67,6 +70,7 @@ struct mhi_pci_dev_info {
 	bool no_m2;
 	bool no_aspm;
 	bool reset_on_remove;
+	bool poll_events;
 };
 
 #define MHI_CHANNEL_CONFIG_UL(ch_num, ch_name, el_count, ev_ring) \
@@ -526,6 +530,16 @@ static const struct mhi_pci_dev_info mhi_samsung_r8q_sdx55_info = {
 	 * stock DT qcom,no-l0s-supported) and L1ss, causing RxErr/CmpltTO.
 	 */
 	.no_aspm = true,
+	/*
+	 * SDX55M in AMSS delivers completion events without a working MSI:
+	 * the remotefs_sahara crash-dump transmit lands in the channel ring
+	 * but the event is never processed, and the modem times out its
+	 * handshake (remotefs_sahara.c:850) ~33 s into mission mode. Poll the
+	 * event rings instead (same workaround the Black Shark 3's SDX55M
+	 * needs; captured 2026-11-19 with the channel state 0x5a0 of
+	 * unconsumed ring space and zero processed events).
+	 */
+	.poll_events = true,
 };
 
 static const struct mhi_pci_dev_info mhi_qcom_sdx35_info = {
@@ -1209,6 +1223,9 @@ struct mhi_pci_device {
 	struct pci_saved_state *pci_state;
 	struct work_struct recovery_work;
 	struct timer_list health_check_timer;
+	struct delayed_work poll_work;
+	const struct mhi_pci_dev_info *info;
+	unsigned long poll_count;
 	unsigned long status;
 	bool reset_on_remove;
 };
@@ -1441,6 +1458,39 @@ static void health_check(struct timer_list *t)
 	mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
 }
 
+#define MHI_PCI_POLL_INTERVAL_MS	50
+
+#define MHI_PCI_POLL_STATUS_INTERVAL	100	/* log every 100 polls (~5s at 50ms) */
+
+static void mhi_pci_poll_worker(struct work_struct *work)
+{
+	struct mhi_pci_device *mhi_pdev =
+		container_of(work, struct mhi_pci_device, poll_work.work);
+	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
+
+	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
+		return;
+
+	mhi_poll_event_rings(mhi_cntrl);
+
+	/* Periodic MMIO status dump for debugging modem crashes */
+	if (++mhi_pdev->poll_count % MHI_PCI_POLL_STATUS_INTERVAL == 0) {
+		u32 mhistatus, bhi_ee;
+
+		mhistatus = readl(mhi_cntrl->regs + MHISTATUS);
+		bhi_ee = mhi_cntrl->bhi ? readl(mhi_cntrl->bhi + BHI_EXECENV) : 0xdead;
+
+		dev_info(&pdev->dev,
+			 "POLL[%lu] MHISTATUS=0x%08x BHI_EE=0x%x ee=%d pm=%x\n",
+			 mhi_pdev->poll_count, mhistatus, bhi_ee,
+			 mhi_cntrl->ee, mhi_cntrl->pm_state);
+	}
+
+	schedule_delayed_work(&mhi_pdev->poll_work,
+			      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
+}
+
 static int mhi_pci_generic_edl_trigger(struct mhi_controller *mhi_cntrl)
 {
 	void __iomem *base = mhi_cntrl->regs;
@@ -1500,6 +1550,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		return -ENOMEM;
 
 	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
+	mhi_pdev->info = info;
 
 	if (pdev->is_virtfn && info->vf_config)
 		mhi_cntrl_config = info->vf_config;
@@ -1588,6 +1639,14 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (!pdev->is_virtfn)
 		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
 
+	/* Start event ring polling for devices with unreliable MSI */
+	if (info->poll_events) {
+		INIT_DELAYED_WORK(&mhi_pdev->poll_work, mhi_pci_poll_worker);
+		schedule_delayed_work(&mhi_pdev->poll_work,
+				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
+		dev_info(&pdev->dev, "Event ring polling enabled\n");
+	}
+
 	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
 	if (pci_pme_capable(pdev, PCI_D3hot) && !(info->no_m3)) {
 		pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
@@ -1617,6 +1676,8 @@ static void mhi_pci_remove(struct pci_dev *pdev)
 	if (!pdev->is_virtfn)
 		timer_delete_sync(&mhi_pdev->health_check_timer);
 	cancel_work_sync(&mhi_pdev->recovery_work);
+	if (mhi_pdev->info && mhi_pdev->info->poll_events)
+		cancel_delayed_work_sync(&mhi_pdev->poll_work);
 
 	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
 		mhi_power_down(mhi_cntrl, true);
@@ -1694,6 +1755,11 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
 	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
 	if (!pdev->is_virtfn)
 		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
+
+	/* Resume event ring polling */
+	if (mhi_pdev->info && mhi_pdev->info->poll_events)
+		schedule_delayed_work(&mhi_pdev->poll_work,
+				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
 }
 
 static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
