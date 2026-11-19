@@ -396,7 +396,7 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 {
 	struct mhi_event *mhi_event;
 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
-	enum mhi_ee_type ee = MHI_EE_MAX, current_ee = mhi_cntrl->ee;
+	enum mhi_ee_type ee = MHI_EE_MAX;
 	int i, ret;
 	u32 chdb_off, erdb_off;
 	void __iomem *base = mhi_cntrl->regs;
@@ -420,7 +420,17 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 
 	wake_up_all(&mhi_cntrl->state_event);
 
-	device_for_each_child(&mhi_cntrl->mhi_dev->dev, &current_ee,
+	/*
+	 * Remove only the devices whose channels do not carry into the new
+	 * execution environment. A channel marked valid in both the old and
+	 * the new environment must keep its state: the device side carries
+	 * it across the transition, and resetting it from the host breaks the
+	 * new environment's client (the r8q SDX55M's AMSS remotefs_sahara
+	 * asserts at remotefs_sahara.c:850 when the SBL SAHARA channels it
+	 * reuses are reset here; captured through MHI_CMD_SFR_CFG,
+	 * 2026-11-19).
+	 */
+	device_for_each_child(&mhi_cntrl->mhi_dev->dev, &ee,
 			      mhi_destroy_device);
 	mhi_cntrl->status_cb(mhi_cntrl, MHI_CB_EE_MISSION_MODE);
 	mhi_uevent_notify(mhi_cntrl, mhi_cntrl->ee);

@@ -301,9 +301,14 @@ int mhi_destroy_device(struct device *dev, void *data)
 	dl_chan = mhi_dev->dl_chan;
 
 	/*
-	 * If execution environment is specified, remove only those devices that
-	 * started in them based on ee_mask for the channels as we move on to a
-	 * different execution environment
+	 * If execution environment is specified, remove only those devices whose
+	 * channels are not valid in it based on ee_mask for the channels as we
+	 * move on to a different execution environment. A device whose channels
+	 * survive the transition must stay: destroying it also resets the
+	 * channel on the device, and an execution environment that reuses a
+	 * channel carried over from the previous one (SDX55M apps.mbn's
+	 * remotefs_sahara crash-dump client on the SAHARA channels in AMSS)
+	 * finds a reset channel dead.
 	 */
 	if (data)
 		ee = *(enum mhi_ee_type *)data;
@@ -316,14 +321,14 @@ int mhi_destroy_device(struct device *dev, void *data)
 	 * this.
 	 */
 	if (ul_chan) {
-		if (ee != MHI_EE_MAX && !(ul_chan->ee_mask & BIT(ee)))
+		if (ee != MHI_EE_MAX && (ul_chan->ee_mask & BIT(ee)))
 			return 0;
 
 		put_device(&ul_chan->mhi_dev->dev);
 	}
 
 	if (dl_chan) {
-		if (ee != MHI_EE_MAX && !(dl_chan->ee_mask & BIT(ee)))
+		if (ee != MHI_EE_MAX && (dl_chan->ee_mask & BIT(ee)))
 			return 0;
 
 		put_device(&dl_chan->mhi_dev->dev);
