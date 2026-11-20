@@ -118,6 +118,13 @@ struct a6xx_gpu {
 	bool have_mmu500;
 	bool hung;
 
+	/**
+	 * @fault_quiesced: the smmu fault path is gated while recover()
+	 * collapses the CX power domain.  Advisory only; see
+	 * a6xx_smmu_recovery_gate().
+	 */
+	bool fault_quiesced;
+
 	u32 cached_aperture;
 	spinlock_t aperture_lock;
 

@@ -1593,18 +1593,58 @@ static const char *a6xx_rpm_status(struct device *dev)
  * once both are runtime-suspended.  A device shown active, or a nonzero
  * usage count, is the framework vote that kept the rail up; both suspended
  * means the power-off ran but the rail stayed on, i.e. a hardware vote.
+ *
+ * The gpu and gmu devices hold their votes on the SMMU and the cxpd
+ * through PM-runtime device links, so they are named too, together with
+ * any device whose runtime PM userspace has disabled (power/control=on):
+ * the recover's usage drops cannot suspend such a device, and its links
+ * vote on the domain forever - no kernel-side recover can collapse CX
+ * past a pin.
  */
+static bool a6xx_rpm_pinned(struct device *dev)
+{
+	/* disable_depth is a bit-field; read it directly */
+	return dev && dev->power.disable_depth > 0;
+}
+
 static void a6xx_dump_cx_holders(struct msm_gpu *gpu, struct a6xx_gmu *gmu)
 {
 	struct device *smmu = gpu->smmu_dev;
 
 	dev_err(&gpu->pdev->dev,
-		"cx vote holders: adreno-smmu %s usage %d, gmu-cxpd %s usage %d, gmu %s\n",
+		"cx vote holders: adreno-smmu %s usage %d, gmu-cxpd %s usage %d, gmu %s, gpu %s usage %d\n",
 		a6xx_rpm_status(smmu),
 		smmu ? atomic_read(&smmu->power.usage_count) : 0,
 		a6xx_rpm_status(gmu->cxpd),
 		gmu->cxpd ? atomic_read(&gmu->cxpd->power.usage_count) : 0,
-		a6xx_rpm_status(gmu->dev));
+		a6xx_rpm_status(gmu->dev),
+		a6xx_rpm_status(&gpu->pdev->dev),
+		atomic_read(&gpu->pdev->dev.power.usage_count));
+
+	if (a6xx_rpm_pinned(&gpu->pdev->dev) || a6xx_rpm_pinned(gmu->dev) ||
+	    a6xx_rpm_pinned(smmu))
+		dev_err(&gpu->pdev->dev,
+			"runtime PM disabled from userspace (power/control=on); the recover cannot drop those CX votes\n");
+}
+
+/*
+ * Take or release the adreno smmu's recovery gate around the collapse
+ * window.  The gate disables the smmu's context fault irq and makes the
+ * adreno glue skip its fault-path register accesses and runtime PM votes,
+ * so the fault storm a wedged gpu keeps raising cannot undo the forced
+ * smmu suspend below or race the domain power-off (see
+ * qcom_adreno_smmu_set_recovery_gate()).
+ */
+static void a6xx_smmu_recovery_gate(struct msm_gpu *gpu, bool gated)
+{
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+	struct adreno_smmu_priv *adreno_smmu = &gpu->adreno_smmu;
+
+	WRITE_ONCE(a6xx_gpu->fault_quiesced, gated);
+
+	if (adreno_smmu->set_recovery_gate)
+		adreno_smmu->set_recovery_gate(adreno_smmu->cookie, gated);
 }
 
 static void a6xx_recover(struct msm_gpu *gpu)
@@ -1657,6 +1697,16 @@ static void a6xx_recover(struct msm_gpu *gpu)
 	dev_pm_genpd_add_notifier(gmu->cxpd, &gmu->pd_nb);
 	dev_pm_genpd_synced_poweroff(gmu->cxpd);
 
+	/*
+	 * Quiesce the adreno smmu's fault path for the collapse window:
+	 * the wedged context keeps raising smmu faults, and each in-flight
+	 * fault handler reads fault info and gpu registers that are about
+	 * to lose their power domain, and the glue's fault-path runtime PM
+	 * votes re-arm the smmu right after the forced suspend below,
+	 * keeping the CX domain on through the whole poll.
+	 */
+	a6xx_smmu_recovery_gate(gpu, true);
+
 	/* Drop the rpm refcount from active submits */
 	if (active_submits)
 		pm_runtime_put(&gpu->pdev->dev);
@@ -1703,6 +1753,9 @@ static void a6xx_recover(struct msm_gpu *gpu)
 		pm_runtime_get(&gpu->pdev->dev);
 
 	pm_runtime_get_sync(&gpu->pdev->dev);
+
+	/* Re-open the adreno smmu's fault path on the re-resumed smmu */
+	a6xx_smmu_recovery_gate(gpu, false);
 
 	gpu->active_submits = active_submits;
 	mutex_unlock(&gpu->active_lock);
@@ -1829,8 +1882,25 @@ static const char *a6xx_fault_block(struct msm_gpu *gpu, u32 id)
 static int a6xx_fault_handler(void *arg, unsigned long iova, int flags, void *data)
 {
 	struct msm_gpu *gpu = arg;
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	struct adreno_smmu_fault_info *info = data;
 	const char *block = "unknown";
+
+	/*
+	 * While a recovery holds the smmu's fault gate, the gpu and the
+	 * smmu are on their way down for the CX collapse: the scratch
+	 * registers below (and anything the fault path would touch) are
+	 * about to lose their power domain, and the recovery discards the
+	 * fault anyway.  New faults cannot raise the irq while it is
+	 * disabled; this only catches one racing the gate.
+	 */
+	if (READ_ONCE(a6xx_gpu->fault_quiesced)) {
+		dev_err_ratelimited(&gpu->pdev->dev,
+				    "ignoring gpu fault during recovery: iova=%lx\n",
+				    iova);
+		return 0;
+	}
 
 	u32 scratch[] = {
 			gpu_read(gpu, REG_A6XX_CP_SCRATCH(4)),
