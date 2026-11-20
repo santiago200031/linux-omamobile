@@ -123,6 +123,12 @@ properties:
     description: efuse registers
     maxItems: 1
 
+  resets:
+    maxItems: 1
+
+  reset-names:
+    const: cx_collapse
+
   qcom,gmu:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: |
