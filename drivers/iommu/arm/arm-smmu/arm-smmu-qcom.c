@@ -128,6 +128,21 @@ static void qcom_adreno_smmu_get_fault_info(const void *cookie,
 	struct arm_smmu_domain *smmu_domain = (void *)cookie;
 	struct arm_smmu_cfg *cfg = &smmu_domain->cfg;
 	struct arm_smmu_device *smmu = smmu_domain->smmu;
+	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
+
+	if (READ_ONCE(qsmmu->gpu_recovery)) {
+		/*
+		 * The gpu recovery has quiesced the fault path: the info
+		 * would be read while the smmu is on its way to (or back
+		 * from) runtime suspend, and the recovery discards it
+		 * anyway.  Leave @info zeroed, which the gpu driver
+		 * treats as "no fault details".
+		 */
+		dev_info_once(smmu->dev,
+			      "skipping fault info read during gpu recovery\n");
+		memset(info, 0, sizeof(*info));
+		return;
+	}
 
 	info->fsr = arm_smmu_cb_read(smmu, cfg->cbndx, ARM_SMMU_CB_FSR);
 	info->fsynr0 = arm_smmu_cb_read(smmu, cfg->cbndx, ARM_SMMU_CB_FSYNR0);
@@ -152,6 +167,19 @@ static void qcom_adreno_smmu_set_stall(const void *cookie, bool enabled)
 		qsmmu->stall_enabled |= mask;
 	else
 		qsmmu->stall_enabled &= ~mask;
+
+	/*
+	 * While the gpu recovery gates the fault path, only track the
+	 * requested state: CFCFG is derived from @stall_enabled whenever
+	 * the smmu rewrites the context bank, and its runtime resume -
+	 * which the recovery triggers through the PM device link once
+	 * the collapse window closes - rewrites every configured bank.
+	 * Skipping the register access here also skips the runtime PM
+	 * vote that comes with it, keeping the recovery's forced smmu
+	 * suspend from being re-armed mid-window.
+	 */
+	if (READ_ONCE(qsmmu->gpu_recovery))
+		return;
 
 	/*
 	 * If the device is on and we changed the setting, update the register.
@@ -218,6 +246,47 @@ static void qcom_adreno_smmu_set_prr_addr(const void *cookie, phys_addr_t page_a
 	pm_runtime_put_autosuspend(smmu->dev);
 }
 
+/*
+ * Quiesce the adreno fault path for the gpu driver's CX power-collapse
+ * window.  The smmu shares its CX power domain with the gmu, and the
+ * domain only powers off from the last runtime-suspended device, so the
+ * recovery runtime-suspends the smmu too; a wedged gpu keeps raising
+ * context faults through all of that, and an in-flight fault handler
+ * (or the glue's fault-path register access) would either race the
+ * domain power-off with raw register reads or re-arm the smmu's runtime
+ * PM and keep the domain on.  Disabling the context fault irq keeps new
+ * faults out of the window; an in-flight handler is short (its slow
+ * path, the crashstate capture, blocks on the recovery's gpu lock and
+ * so cannot run until the window is over), and the gpu_recovery flag
+ * keeps the glue's fault-path callbacks from making any register access
+ * or taking any runtime PM vote of their own while the window is open.
+ * The gpu driver re-enables the irq once the recovery has brought the
+ * smmu back and reprogrammed it.
+ */
+static void qcom_adreno_smmu_set_recovery_gate(const void *cookie, bool gated)
+{
+	struct arm_smmu_domain *smmu_domain = (void *)cookie;
+	struct arm_smmu_cfg *cfg = &smmu_domain->cfg;
+	struct arm_smmu_device *smmu = smmu_domain->smmu;
+	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
+	int irq = -EINVAL;
+
+	if (cfg->irptndx != ARM_SMMU_INVALID_IRPTNDX)
+		irq = smmu->irqs[cfg->irptndx];
+
+	if (gated) {
+		WRITE_ONCE(qsmmu->gpu_recovery, true);
+
+		if (irq > 0)
+			disable_irq_nosync(irq);
+	} else {
+		if (irq > 0)
+			enable_irq(irq);
+
+		WRITE_ONCE(qsmmu->gpu_recovery, false);
+	}
+}
+
 #define QCOM_ADRENO_SMMU_GPU_SID 0
 
 static bool qcom_adreno_smmu_is_gpu_device(struct device *dev)
@@ -261,6 +330,7 @@ static int qcom_adreno_smmu_set_ttbr0_cfg(const void *cookie,
 	struct io_pgtable *pgtable = io_pgtable_ops_to_pgtable(smmu_domain->pgtbl_ops);
 	struct arm_smmu_cfg *cfg = &smmu_domain->cfg;
 	struct arm_smmu_cb *cb = &smmu_domain->smmu->cbs[cfg->cbndx];
+	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu_domain->smmu);
 	int ret;
 
 	/* The domain must have split pagetables already enabled */
@@ -290,6 +360,18 @@ static int qcom_adreno_smmu_set_ttbr0_cfg(const void *cookie,
 		cb->ttbr[0] = pgtbl_cfg->arm_lpae_s1_cfg.ttbr;
 		cb->ttbr[0] |= FIELD_PREP(ARM_SMMU_TTBRn_ASID, cb->cfg->asid);
 	}
+
+	/*
+	 * While the gpu recovery gates the fault path, the saved context
+	 * bank state updated above is all that needs to change: the smmu
+	 * is runtime-suspended by the recovery and its runtime resume -
+	 * which the recovery triggers through the PM device link once
+	 * the collapse window closes - rewrites every configured bank
+	 * from that state.  Resuming the smmu here instead would undo
+	 * the recovery's forced suspend mid-window.
+	 */
+	if (READ_ONCE(qsmmu->gpu_recovery))
+		return 0;
 
 	ret = pm_runtime_resume_and_get(smmu_domain->smmu->dev);
 	if (ret < 0) {
@@ -392,6 +474,7 @@ static int qcom_adreno_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	priv->set_stall = qcom_adreno_smmu_set_stall;
 	priv->set_prr_bit = NULL;
 	priv->set_prr_addr = NULL;
+	priv->set_recovery_gate = qcom_adreno_smmu_set_recovery_gate;
 
 	if (of_device_is_compatible(np, "qcom,smmu-500") &&
 	    !of_device_is_compatible(np, "qcom,sm8250-smmu-500") &&

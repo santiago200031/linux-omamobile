@@ -55,6 +55,17 @@ struct adreno_smmu_fault_info {
  * @set_prr_addr:  [optional] Configure the PRR_CFG_*ADDR register with
  *                 the physical address of PRR page passed from GPU
  *                 driver.
+ * @set_recovery_gate: [optional] Quiesce the adreno smmu's fault path
+ *                 while the gpu driver collapses the CX power domain
+ *                 in a recovery.  While gated, the smmu's context fault
+ *                 irq is disabled, and the priv callbacks make no
+ *                 register access and take no runtime PM votes on the
+ *                 smmu; state changes are tracked and applied when the
+ *                 smmu is resumed at the end of the recovery.  A wedged
+ *                 gpu raises context faults continuously, and each
+ *                 in-flight fault handler would otherwise race the
+ *                 domain power-off and re-arm the smmu's runtime PM
+ *                 after the recovery suspended it.
  *
  * The GPU driver (drm/msm) and adreno-smmu work together for controlling
  * the GPU's SMMU instance.  This is by necessity, as the GPU is directly
@@ -74,6 +85,7 @@ struct adreno_smmu_priv {
     void (*resume_translation)(const void *cookie, bool terminate);
     void (*set_prr_bit)(const void *cookie, bool set);
     void (*set_prr_addr)(const void *cookie, phys_addr_t page_addr);
+    void (*set_recovery_gate)(const void *cookie, bool gated);
 };
 
 #endif /* __ADRENO_SMMU_PRIV_H */

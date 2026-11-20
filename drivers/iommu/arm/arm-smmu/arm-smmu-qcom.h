@@ -12,6 +12,14 @@ struct qcom_smmu {
 	bool bypass_quirk;
 	u8 bypass_cbndx;
 	u32 stall_enabled;
+
+	/**
+	 * @gpu_recovery: the gpu driver is collapsing the CX domain and
+	 * has gated the adreno fault path.  Advisory only: the gate is
+	 * taken around the recovery's short power-collapse window, and
+	 * a racy read at worst costs one un-quiesced register access.
+	 */
+	bool gpu_recovery;
 };
 
 enum qcom_smmu_impl_reg_offset {
