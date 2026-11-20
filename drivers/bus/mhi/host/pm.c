@@ -391,6 +391,90 @@ int mhi_pm_m3_transition(struct mhi_controller *mhi_cntrl)
 	return 0;
 }
 
+/*
+ * Force one M3 -> M0 state cycle at mission-mode entry.
+ *
+ * The reference stack (msm-4.19, mhi_qcom.c:566-582) forces a suspend
+ * and resume when the device enters mission mode "so device can switch
+ * to mission mode pcie phy settings", and the M0 return runs
+ * mhi_pm_m0_transition(), which re-rings every event ring, the cmd ring
+ * and each enabled channel with pending TREs. Controllers that keep
+ * no_m3/no_m2 for runtime PM never get that cycle; ones that opt in get
+ * the one-shot here, at the point the reference stack does it: before
+ * any AMSS client opens a channel.
+ *
+ * mhi_pm_suspend() would refuse: its busy check trips on the wake a
+ * no_m2 profile holds, and the destroy pass has already closed the
+ * channels that do not carry into AMSS. Stage the states directly, in
+ * the same order mhi_pm_suspend() and __mhi_pm_resume() do, and keep
+ * going even if the device does not answer: the cycle is an arming
+ * step, not a gate. The state-change events are observed by the
+ * event-ring poller, so no MSI is needed.
+ */
+static void mhi_pm_mission_state_cycle(struct mhi_controller *mhi_cntrl)
+{
+	struct device *dev = &mhi_cntrl->mhi_dev->dev;
+	enum mhi_pm_state new_state;
+	int ret;
+
+	dev_info(dev, "Forcing M3 -> M0 state cycle at mission-mode entry\n");
+
+	read_lock_bh(&mhi_cntrl->pm_lock);
+	mhi_cntrl->wake_get(mhi_cntrl, true);
+	read_unlock_bh(&mhi_cntrl->pm_lock);
+
+	/* Stage M3 and let the device switch its mission-mode PHY */
+	write_lock_irq(&mhi_cntrl->pm_lock);
+	new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_ENTER);
+	if (new_state == MHI_PM_M3_ENTER)
+		mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M3);
+	write_unlock_irq(&mhi_cntrl->pm_lock);
+
+	if (new_state != MHI_PM_M3_ENTER) {
+		dev_err(dev, "Mission cycle: cannot stage M3_ENTER from %s\n",
+			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+		goto out;
+	}
+
+	ret = wait_event_timeout(mhi_cntrl->state_event,
+				 mhi_cntrl->dev_state == MHI_STATE_M3 ||
+				 MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state),
+				 msecs_to_jiffies(3000));
+	if (!ret || MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
+		dev_err(dev,
+			"Mission cycle: M3 not observed in 3000 ms, continuing\n");
+
+	/* Back to M0: the state-change event re-rings every ring */
+	write_lock_irq(&mhi_cntrl->pm_lock);
+	new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_EXIT);
+	if (new_state == MHI_PM_M3_EXIT)
+		mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M0);
+	write_unlock_irq(&mhi_cntrl->pm_lock);
+
+	if (new_state != MHI_PM_M3_EXIT) {
+		dev_err(dev, "Mission cycle: cannot stage M3_EXIT from %s\n",
+			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+		goto out;
+	}
+
+	ret = wait_event_timeout(mhi_cntrl->state_event,
+				 mhi_cntrl->dev_state == MHI_STATE_M0 ||
+				 mhi_cntrl->dev_state == MHI_STATE_M2 ||
+				 MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state),
+				 msecs_to_jiffies(3000));
+	if (!ret || MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
+		dev_err(dev,
+			"Mission cycle: M0 not observed in 3000 ms, continuing\n");
+
+out:
+	read_lock_bh(&mhi_cntrl->pm_lock);
+	mhi_cntrl->wake_put(mhi_cntrl, false);
+	read_unlock_bh(&mhi_cntrl->pm_lock);
+
+	dev_info(dev, "Mission state cycle complete: M3:%u M0:%u\n",
+		 mhi_cntrl->M3, mhi_cntrl->M0);
+}
+
 /* Handle device Mission Mode transition */
 static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 {
@@ -433,6 +517,15 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 	device_for_each_child(&mhi_cntrl->mhi_dev->dev, &ee,
 			      mhi_destroy_device);
 	mhi_cntrl->status_cb(mhi_cntrl, MHI_CB_EE_MISSION_MODE);
+
+	/*
+	 * The reference stack forces the suspend/resume cycle inside its
+	 * mission-mode status callback; do the same for controllers that
+	 * opted in, before any AMSS client opens a channel.
+	 */
+	if (mhi_cntrl->mission_state_cycle)
+		mhi_pm_mission_state_cycle(mhi_cntrl);
+
 	mhi_uevent_notify(mhi_cntrl, mhi_cntrl->ee);
 
 	/*
