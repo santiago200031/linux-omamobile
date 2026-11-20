@@ -276,6 +276,14 @@ struct msm_gpu {
 	/* To poll for cx gdsc collapse during gpu recovery */
 	struct reset_control *cx_collapse;
 
+	/*
+	 * The adreno SMMU device that backs this gpu's vm, or NULL when
+	 * there is no adreno_smmu private interface.  Recovery needs it to
+	 * force the SMMU's runtime suspend, which drops the SMMU's vote on
+	 * the CX gdsc.
+	 */
+	struct device *smmu_dev;
+
 	const struct msm_perfcntr_group *perfcntr_groups;
 	unsigned num_perfcntr_groups;
 
