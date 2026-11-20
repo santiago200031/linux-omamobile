@@ -1623,16 +1623,6 @@ static void a6xx_recover(struct msm_gpu *gpu)
 	/* And the final one from recover worker */
 	pm_runtime_put_sync(&gpu->pdev->dev);
 
-	/*
-	 * QUIC kernelthread v4 0/7 "Improve GPU Recovery": "Currently,
-	 * cx doesn't collapse due to a devlink between gpu and its smmu.
-	 * So the struct gpu device needs to be runtime suspended to
-	 * ensure that the iommu driver removes its vote on cx gdsc."
-	 * Force the adreno gpu into the suspended state before waiting
-	 * for the CX genpd to collapse.
-	 */
-	pm_runtime_suspend(&gpu->pdev->dev);
-
 	if (!wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(1000)))
 		DRM_DEV_ERROR(&gpu->pdev->dev, "cx gdsc didn't collapse\n");
 
