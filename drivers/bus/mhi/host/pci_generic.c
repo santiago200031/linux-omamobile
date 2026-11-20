@@ -50,7 +50,6 @@
  *		   of inband wake support (such as sdx24)
  * @no_m3: M3 not supported
  * @no_m2: Keep device wake asserted to prevent M1/M2 low-power transitions
- * @mission_state_cycle: Force one M3->M0 state cycle at mission-mode entry
  * @no_aspm: Disable PCIe ASPM/L1ss link states before saving PCI state
  * @reset_on_remove: Set true for devices that require SoC during driver removal
  * @poll_events: Poll event rings instead of relying on MSI delivery
@@ -69,7 +68,6 @@ struct mhi_pci_dev_info {
 	bool sideband_wake;
 	bool no_m3;
 	bool no_m2;
-	bool mission_state_cycle;
 	bool no_aspm;
 	bool reset_on_remove;
 	bool poll_events;
@@ -542,18 +540,6 @@ static const struct mhi_pci_dev_info mhi_samsung_r8q_sdx55_info = {
 	 * unconsumed ring space and zero processed events).
 	 */
 	.poll_events = true,
-	/*
-	 * The reference msm-4.19 stack forces a suspend/resume at
-	 * EE_MISSION_MODE "so device can switch to mission mode pcie phy
-	 * settings" (mhi_qcom.c), and its M0 return re-rings every ring.
-	 * With no_m3/no_m2 the runtime cycle never happens, so force the
-	 * one-shot M3->M0 state cycle at the mission transition instead.
-	 * Run 29 (2026-11-20) proved the AMSS receives our channel
-	 * doorbells - the registers read back the exact ctxt wp values -
-	 * accepts the channel STARTs and still never consumes UL ring
-	 * elements; the boundary handshake is the missing reference step.
-	 */
-	.mission_state_cycle = true,
 };
 
 static const struct mhi_pci_dev_info mhi_qcom_sdx35_info = {
@@ -1587,7 +1573,6 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	mhi_cntrl->edl_image = info->edl;
 	mhi_cntrl->no_m3 = info->no_m3;
 	mhi_cntrl->no_m2 = info->no_m2;
-	mhi_cntrl->mission_state_cycle = info->mission_state_cycle;
 	if (of_machine_is_compatible("samsung,r8q"))
 		mhi_cntrl->sfr_len = 256;
 

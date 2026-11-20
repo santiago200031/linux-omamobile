@@ -380,9 +380,6 @@ struct mhi_controller_config {
  * @wake_set: Device wakeup set flag
  * @no_m3: Device doesn't support M3 state
  * @no_m2: Keep device wake asserted so device stays out of M1/M2 states
- * @mission_state_cycle: Force one M3->M0 state cycle at mission-mode
- *	entry, matching the reference stack's forced suspend/resume
- *	("so device can switch to mission mode pcie phy settings")
  * @irq_flags: irq flags passed to request_irq (optional)
  * @mru: the default MRU for the MHI device
  *
@@ -472,7 +469,6 @@ struct mhi_controller {
 	bool wake_set;
 	bool no_m3;
 	bool no_m2;
-	bool mission_state_cycle;
 	unsigned long irq_flags;
 	u32 mru;
 };
