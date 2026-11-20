@@ -1567,6 +1567,46 @@ static void a6xx_dump(struct msm_gpu *gpu)
 	adreno_dump(gpu);
 }
 
+static const char *a6xx_rpm_status(struct device *dev)
+{
+	if (!dev)
+		return "(none)";
+
+	switch (dev->power.runtime_status) {
+	case RPM_ACTIVE:
+		return "active";
+	case RPM_RESUMING:
+		return "resuming";
+	case RPM_SUSPENDED:
+		return "suspended";
+	case RPM_SUSPENDING:
+		return "suspending";
+	default:
+		return "invalid";
+	}
+}
+
+/*
+ * Name the devices that can hold GPU_CX_GDSC when the recover's collapse
+ * wait failed: the domain's devices are the GMU's "cx" virtual device and
+ * the adreno SMMU (sm8250.dtsi), and the genpd power-off is only attempted
+ * once both are runtime-suspended.  A device shown active, or a nonzero
+ * usage count, is the framework vote that kept the rail up; both suspended
+ * means the power-off ran but the rail stayed on, i.e. a hardware vote.
+ */
+static void a6xx_dump_cx_holders(struct msm_gpu *gpu, struct a6xx_gmu *gmu)
+{
+	struct device *smmu = gpu->smmu_dev;
+
+	dev_err(&gpu->pdev->dev,
+		"cx vote holders: adreno-smmu %s usage %d, gmu-cxpd %s usage %d, gmu %s\n",
+		a6xx_rpm_status(smmu),
+		smmu ? atomic_read(&smmu->power.usage_count) : 0,
+		a6xx_rpm_status(gmu->cxpd),
+		gmu->cxpd ? atomic_read(&gmu->cxpd->power.usage_count) : 0,
+		a6xx_rpm_status(gmu->dev));
+}
+
 static void a6xx_recover(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -1624,11 +1664,36 @@ static void a6xx_recover(struct msm_gpu *gpu)
 	/* And the final one from recover worker */
 	pm_runtime_put_sync(&gpu->pdev->dev);
 
+	/*
+	 * Force the adreno SMMU's runtime suspend now, inside the window.
+	 *
+	 * Suspending the gpu device above drops the PM-runtime device
+	 * link's usage ref on the SMMU, but the SMMU's own runtime
+	 * suspend - the last framework vote on the CX gdsc - is only
+	 * requested at that point: the link's put is a put_noidle plus a
+	 * pm_request_idle() work, and the SMMU's 20 ms autosuspend window
+	 * is re-armed by every register access the fault storm made on
+	 * its way here.  A missed idle is never retried, and the genpd
+	 * power-off only runs from the last domain device's suspend, so
+	 * the SMMU keeps the CX domain on through the whole poll when it
+	 * doesn't land.  pm_runtime_suspend() ignores the pending request
+	 * and timer, so the SMMU reaches the same state the framework
+	 * would have reached asynchronously: arm_smmu_runtime_suspend(),
+	 * then the CX genpd power-off with the GMU's cxpd already
+	 * suspended by the gmu put above.  The closing pm_runtime_get_sync
+	 * of the gpu device brings the SMMU back through the same device
+	 * link, reprogrammed by arm_smmu_device_reset().
+	 */
+	if (gpu->smmu_dev)
+		pm_runtime_suspend(gpu->smmu_dev);
+
 	/* Call into gpucc driver to poll for cx gdsc collapse */
 	reset_control_reset(gpu->cx_collapse);
 
-	if (!wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(1000)))
+	if (!wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(1000))) {
 		DRM_DEV_ERROR(&gpu->pdev->dev, "cx gdsc didn't collapse\n");
+		a6xx_dump_cx_holders(gpu, gmu);
+	}
 
 	dev_pm_genpd_remove_notifier(gmu->cxpd);
 
