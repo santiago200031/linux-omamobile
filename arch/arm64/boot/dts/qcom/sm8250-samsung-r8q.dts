@@ -439,7 +439,15 @@
 &soc {
 	pcie2_msi: msi-controller@17a10040 {
 		compatible = "qcom,pci-msi";
-		reg = <0x0 0x17a10040 0x0 0x4>;
+		/*
+		 * Address-as-data, stock's shape: the reg is consumed as a
+		 * raw value (the endpoint's MSI target) and is zero-size so
+		 * no driver can ever map it — the page at GICD+0x10000 is
+		 * the GIC-600's GICA message alias and its registers are
+		 * write-only; a CPU load from it powered the phone off
+		 * during kernel start (NOTES.md 32-33).
+		 */
+		reg = <0x0 0x17a10040 0x0 0x0>;
 		msi-controller;
 		interrupts = <GIC_SPI 832 IRQ_TYPE_EDGE_RISING>,
 			     <GIC_SPI 833 IRQ_TYPE_EDGE_RISING>,

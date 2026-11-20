@@ -10,6 +10,19 @@
  * address. The endpoint performs a normal translated DMA write to the
  * doorbell and the block raises the selected SPI.
  *
+ * The doorbell is ADDRESS-AS-DATA and is never mapped or read by the CPU.
+ * The page at GICD+0x10000 is the GIC-600's GICA message alias (Arm GIC-600
+ * TRM r1p6, Tables 4-1/4-20): its entire register file is write-only
+ * (GICA_SETSPI_NSR at +0x40), and a CPU load from it is an out-of-contract
+ * access whose designed answer is a fabric error record — on this phone that
+ * lands in the secure side's fatal path and powers the phone off during
+ * kernel start (NOTES.md 32-33). Stock (pci-msm-msi.c) and mainline's
+ * irq-gic-v3-mbi.c both treat the page exactly the way this driver does:
+ * the raw address goes to iommu_dma_prepare_msi() and msi_msg_set_addr();
+ * the only legal CPU touch is a WRITE of an SPI INTID to GICD_SETSPI_NSR
+ * (the setspi debugfs knob). The DT reg is zero-size on purpose so no
+ * driver can ever map it.
+ *
  * This driver exposes one such bank as a hierarchical MSI parent domain on
  * top of the GIC, modeled on irq-gic-v3-mbi.c (doorbell + SPI bitmap +
  * iommu_dma_prepare_msi() in alloc, msi_msg_set_addr() in compose). A PCIe
@@ -47,8 +60,7 @@
 
 struct qcom_pci_msi {
 	struct device	*dev;
-	void __iomem	*base;
-	phys_addr_t	doorbell;
+	phys_addr_t	doorbell;	/* address-as-data: never mapped */
 	u32		spi_start;
 	u32		nr_spis;
 	unsigned long	*bm;
@@ -231,41 +243,28 @@ static const struct msi_parent_ops qcom_pci_msi_parent_ops = {
 };
 
 /*
- * Offline bring-up knob (Stage 4): writing a value here performs the
- * same 32-bit write the endpoint would do, straight from the AP. It
- * answers "which data value raises which SPI" without a modem rebind:
- * watch the per-vector counts in /proc/interrupts. A spurious MHI BHI
- * interrupt is benign — its handler reads the EE and, with the device
- * in SBL, creates the Sahara channels, which is the goal anyway.
- */
-static int qcom_pci_msi_fire_set(void *data, u64 val)
-{
-	struct qcom_pci_msi *msi = data;
-
-	writel((u32)val, msi->base);
-	return 0;
-}
-DEFINE_DEBUGFS_ATTRIBUTE(qcom_pci_msi_fire_fops, NULL,
-			 qcom_pci_msi_fire_set, "%llu\n");
-
-/*
  * Control experiment: the GICD's own SETSPI register raises a parent SPI
  * directly, bypassing the doorbell block. If writing an allocated SPI
  * number here increments its /proc/interrupts count, the GIC side
  * (parent mapping, unmask, handler) is proven and only the doorbell
  * block is suspect. If it stays silent too, the GIC delivery itself is
- * broken.
+ * broken. This WRITE is the page's architecturally defined CPU-side use
+ * (IHI0069: SETSPI is WO, value = SPI INTID); the 4-byte register is
+ * mapped lazily on first use and nothing else from the GICD page is
+ * touched.
  */
-#define GICD_SETSPI_NSR 0x40
+#define GICD_SETSPI_NSR_ADDR	0x17a00040
 
-static void __iomem *qcom_pci_msi_gicd;
+static void __iomem *qcom_pci_msi_gicd_setspi;
 
 static int qcom_pci_msi_setspi_set(void *data, u64 val)
 {
-	if (!qcom_pci_msi_gicd)
-		return -ENODEV;
+	if (!qcom_pci_msi_gicd_setspi)
+		qcom_pci_msi_gicd_setspi = ioremap(GICD_SETSPI_NSR_ADDR, 0x4);
+	if (!qcom_pci_msi_gicd_setspi)
+		return -ENOMEM;
 
-	writel((u32)val, qcom_pci_msi_gicd + GICD_SETSPI_NSR);
+	writel((u32)val, qcom_pci_msi_gicd_setspi);
 	return 0;
 }
 DEFINE_DEBUGFS_ATTRIBUTE(qcom_pci_msi_setspi_fops, NULL,
@@ -306,10 +305,14 @@ static int qcom_pci_msi_probe(struct platform_device *pdev)
 		return -ENODEV;
 	}
 	msi->doorbell = res->start;
-
-	msi->base = devm_ioremap_resource(dev, res);
-	if (IS_ERR(msi->base))
-		return PTR_ERR(msi->base);
+	/*
+	 * The reg is address-as-data (zero-size in the DT, stock's shape):
+	 * it is consumed as a value below and by iommu_dma_prepare_msi().
+	 * It is never mapped — the page at GICD+0x10000 is the GICA
+	 * message alias and its registers are write-only (see the header
+	 * comment): a CPU load from it is what powered the phone off
+	 * during kernel start on cold/ssh-reboot boots (NOTES.md 32-33).
+	 */
 
 	/*
 	 * The parent SPIs come from the "interrupts" list: one <type num
@@ -357,14 +360,11 @@ static int qcom_pci_msi_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	/*
-	 * One debug read proves Linux can touch the doorbell before any
-	 * endpoint mapping exists. The doorbell is outside the GICD
-	 * (0x17a00000-0x17a0ffff) and GICR (0x17a60000+) windows and no
-	 * mainline driver owns it.
+	 * Probe line for the boot log: the domain is up. No doorbell read
+	 * — see the header comment; the address is only ever a value.
 	 */
-	dev_info(dev, "doorbell %pa reads %#x, %u SPIs from %u\n",
-		 &msi->doorbell, readl_relaxed(msi->base),
-		 msi->nr_spis, msi->spi_start);
+	dev_info(dev, "doorbell %pa (address-as-data), %u SPIs from %u\n",
+		 &msi->doorbell, msi->nr_spis, msi->spi_start);
 
 	gic_node = of_irq_find_parent(np);
 	if (!gic_node) {
@@ -392,19 +392,8 @@ static int qcom_pci_msi_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, msi);
 
-	debugfs_create_file("qcom-pci-msi-fire", 0200, NULL, msi,
-			    &qcom_pci_msi_fire_fops);
-
-	/*
-	 * The GICD base (0x17a00000) is SoC-fixed; the doorbell sits just
-	 * past its 64 KiB window at 0x17a10040, which is why the probe was
-	 * able to confirm no mainline driver owns it.
-	 */
-	if (!qcom_pci_msi_gicd)
-		qcom_pci_msi_gicd = ioremap(0x17a00000, SZ_64K);
-	if (qcom_pci_msi_gicd)
-		debugfs_create_file("qcom-pci-msi-setspi", 0200, NULL, msi,
-				    &qcom_pci_msi_setspi_fops);
+	debugfs_create_file("qcom-pci-msi-setspi", 0200, NULL, msi,
+			    &qcom_pci_msi_setspi_fops);
 
 	return 0;
 }
