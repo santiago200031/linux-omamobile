@@ -22,11 +22,10 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/kernel.h>
-#include <linux/mfd/max77693-common.h>
 #include <linux/module.h>
-#include <linux/platform_device.h>
-#include <linux/regmap.h>
 #include <linux/mutex.h>
+#include <linux/platform_device.h>
+#include <linux/usb/role.h>
 #include <linux/workqueue.h>
 
 /* USBC block I2C slave address (companion of main PMIC at 0x66) */
@@ -62,11 +61,11 @@
 #define MAX77705_USBC_UIDADC_MASK			GENMASK(2, 0)
 #define MAX77705_USBC_VBADC_MASK			GENMASK(7, 4)
 
-/* Interrupt masks (initial values) */
+/* Interrupt masks (1 = masked, 0 = unmasked; keep unused PD/VDM masked) */
 #define MAX77705_USBC_UIC_INT_M_INIT		0x04
 #define MAX77705_USBC_CC_INT_M_INIT		0x20
-#define MAX77705_USBC_PD_INT_M_INIT		0x00
-#define MAX77705_USBC_VDM_INT_M_INIT		0xF0
+#define MAX77705_USBC_PD_INT_M_INIT		0xFF
+#define MAX77705_USBC_VDM_INT_M_INIT		0xFF
 
 /* CC Pin states */
 #define MAX77705_USBC_CC_NO_CONNECTION		0
@@ -125,13 +124,11 @@
 struct max77705_muic_info {
 	struct device *dev;
 	struct i2c_client *i2c;
-	struct max77693_dev *max77705;
-	struct regmap_irq_chip_data *irq_data;
 	struct extcon_dev *edev;
+	struct usb_role_switch *role_sw;
 
 	struct mutex lock; /* protects cable state and I2C access */
 	int irq;
-	struct work_struct irq_work;
 	struct delayed_work wq_detcable;
 
 	int prev_cable_type;
@@ -378,6 +375,14 @@ static void max77705_muic_report_cable(struct max77705_muic_info *info)
 	/* Charger type tracking (for future use) */
 	if (chg_type != info->prev_chg_type)
 		info->prev_chg_type = chg_type;
+
+	/* Notify optional USB role switch (host when CC_SOURCE / GND, else device) */
+	if (info->role_sw) {
+		enum usb_role role = (cable_type == EXTCON_USB_HOST ||
+				      gnd_type == EXTCON_USB_HOST) ?
+				     USB_ROLE_HOST : USB_ROLE_DEVICE;
+		usb_role_switch_set_role(info->role_sw, role);
+	}
 }
 
 /*
@@ -405,9 +410,22 @@ static void max77705_muic_detect_cable_work(struct work_struct *work)
  * Processes USBC interrupt events: reads status, debounces, and reports.
  * Runs in process context, so mutex is safe (no spin_lock needed).
  */
+static int max77705_muic_clear_irqs(struct max77705_muic_info *info)
+{
+	u8 irq_buf[4];
+
+	/* Reading UIC_INT..VDM_INT (0x02..0x05) latches & clears pending USBC IRQs */
+	return max77705_usbc_bulk_read(info, MAX77705_USBC_REG_UIC_INT,
+				       sizeof(irq_buf), irq_buf);
+}
+
 static irqreturn_t max77705_muic_irq_thread(int irq, void *dev_id)
 {
 	struct max77705_muic_info *info = dev_id;
+
+	mutex_lock(&info->lock);
+	max77705_muic_clear_irqs(info);
+	mutex_unlock(&info->lock);
 
 	queue_delayed_work(system_wq, &info->wq_detcable,
 			   msecs_to_jiffies(MAX77705_USBC_DETECT_DELAY_MS));
@@ -415,11 +433,16 @@ static irqreturn_t max77705_muic_irq_thread(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static void max77705_muic_put_role_sw(void *data)
+{
+	usb_role_switch_put(data);
+}
+
 /*
  * max77705_muic_init_registers - Initialize USBC block registers
  * @info: driver context
  *
- * Sets up interrupt masks and enables the USB detection interrupt.
+ * Sets up interrupt masks and clears any stale pending interrupts.
  */
 static int max77705_muic_init_registers(struct max77705_muic_info *info)
 {
@@ -446,6 +469,10 @@ static int max77705_muic_init_registers(struct max77705_muic_info *info)
 	if (ret)
 		return ret;
 
+	ret = max77705_muic_clear_irqs(info);
+	if (ret)
+		return ret;
+
 	/* Initial status read */
 	return max77705_muic_read_status(info);
 }
@@ -459,87 +486,80 @@ static int max77705_muic_init_registers(struct max77705_muic_info *info)
  */
 static int max77705_muic_probe(struct platform_device *pdev)
 {
-	struct max77693_dev *max77705 = dev_get_drvdata(pdev->dev.parent);
+	struct i2c_client *parent_i2c;
 	struct max77705_muic_info *info;
 	struct extcon_dev *edev;
 	struct device *dev = &pdev->dev;
 	int ret, irq;
 
+	if (!dev->parent)
+		return -ENODEV;
+	parent_i2c = to_i2c_client(dev->parent);
+
 	info = devm_kzalloc(dev, sizeof(*info), GFP_KERNEL);
 	if (!info)
 		return -ENOMEM;
 
-	info->max77705 = max77705;
-	info->irq_data = max77705->irq_data_topsys;
+	info->dev = dev;
 	platform_set_drvdata(pdev, info);
 	mutex_init(&info->lock);
+	INIT_DELAYED_WORK(&info->wq_detcable, max77705_muic_detect_cable_work);
+
+	info->role_sw = usb_role_switch_get(dev);
+	if (IS_ERR(info->role_sw))
+		return dev_err_probe(dev, PTR_ERR(info->role_sw),
+				     "failed to get usb role switch\n");
+	if (info->role_sw) {
+		ret = devm_add_action_or_reset(dev, max77705_muic_put_role_sw,
+					       info->role_sw);
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * Create a companion I2C client for the USBC block at 0x25.
-	 * This is a virtual I2C device that the USBC block responds to.
-	 * Uses the same I2C adapter as the parent PMIC.
+	 * Uses the same I2C adapter as the parent PMIC (0x66).
 	 */
-	info->i2c = devm_i2c_new_dummy_device(dev, max77705->i2c->adapter,
+	info->i2c = devm_i2c_new_dummy_device(dev, parent_i2c->adapter,
 					      MAX77705_USBC_I2C_ADDR);
-	if (IS_ERR(info->i2c)) {
-		ret = PTR_ERR(info->i2c);
-		dev_err(dev, "failed to create USBC I2C client: %d\n", ret);
-		return ret;
-	}
+	if (IS_ERR(info->i2c))
+		return dev_err_probe(dev, PTR_ERR(info->i2c),
+				     "failed to create USBC I2C client\n");
 
 	/* Initialize USBC block registers */
 	ret = max77705_muic_init_registers(info);
-	if (ret) {
-		dev_err(dev, "failed to initialize USBC registers: %d\n", ret);
-		return ret;
-	}
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to initialize USBC registers\n");
 
-	/*
-	 * Request IRQ from parent MFD's USBC interrupt line.
-	 * The top-level IRQ chip has 4 sources (CHG=0, TOP=1, FG=2, USBC=3).
-	 * USBC is index 3 in the regmap_irq_chip's irq[] array.
-	 */
-	irq = regmap_irq_get_virq(info->irq_data, 3);
-	if (irq < 0) {
-		dev_err(dev, "failed to get USBC IRQ: %d\n", irq);
-		return irq;
-	}
-	info->irq = irq;
-
-	/* Request threaded IRQ */
-	ret = devm_request_threaded_irq(dev, irq, NULL,
-					max77705_muic_irq_thread,
-					IRQF_ONESHOT, "max77705-muic", info);
-	if (ret) {
-		dev_err(dev, "failed to request IRQ: %d\n", ret);
-		return ret;
-	}
-
-	/* Setup delayed work for cable detection debounce */
-	INIT_DELAYED_WORK(&info->wq_detcable, max77705_muic_detect_cable_work);
-
-	/* Initialize extcon device */
+	/* Initialize extcon device before arming IRQ */
 	edev = devm_extcon_dev_allocate(dev, max77705_muic_cable);
-	if (IS_ERR(edev)) {
-		ret = PTR_ERR(edev);
-		dev_err(dev, "failed to allocate extcon device: %d\n", ret);
-		return ret;
-	}
+	if (IS_ERR(edev))
+		return PTR_ERR(edev);
 
 	info->edev = edev;
 
 	ret = devm_extcon_dev_register(dev, edev);
-	if (ret) {
-		dev_err(dev, "failed to register extcon device: %d\n", ret);
-		return ret;
-	}
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register extcon device\n");
 
 	/* Initial cable detection */
-	max77705_muic_read_status(info);
+	mutex_lock(&info->lock);
 	max77705_muic_report_cable(info);
+	mutex_unlock(&info->lock);
 
-	dev_info(dev, "MAX77705 MUIC/USBC registered (I2C 0x%02x)\n",
-		 MAX77705_USBC_I2C_ADDR);
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
+	info->irq = irq;
+
+	ret = devm_request_threaded_irq(dev, irq, NULL,
+					max77705_muic_irq_thread,
+					IRQF_ONESHOT, "max77705-muic", info);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to request IRQ\n");
+
+	dev_info(dev, "MAX77705 MUIC/USBC registered (I2C 0x%02x, role_sw=%s)\n",
+		 MAX77705_USBC_I2C_ADDR, info->role_sw ? "yes" : "no");
 
 	return 0;
 }

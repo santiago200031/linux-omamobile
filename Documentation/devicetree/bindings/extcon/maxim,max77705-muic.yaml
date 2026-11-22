@@ -25,6 +25,13 @@ properties:
   compatible:
     const: maxim,max77705-muic
 
+  interrupts:
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description: Optional OF graph endpoint to the USB controller role switch.
+
   status: true
 
 required:

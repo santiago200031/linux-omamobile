@@ -354,6 +354,8 @@
 		 */
 		max77705_muic: muic {
 			compatible = "maxim,max77705-muic";
+			interrupt-parent = <&max77705>;
+			interrupts = <3>;
 			status = "disabled";
 		};
 	};
