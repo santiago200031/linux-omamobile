@@ -3,6 +3,7 @@
 /dts-v1/;
 
 #include <dt-bindings/arm/qcom,ids.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
@@ -120,9 +121,25 @@
 	};
 
 	/*
-	 * Motor PWM: clk-pwm over GCC_GP2_CLK to gpio137 (haptics). Disabled in
-	 * the base DT; the haptics overlay enables it together with the haptic
-	 * subnode.
+	 * Rear torch LED via Richtek RT8547 (FLSET GPIO 126 output-high puts
+	 * the IC in Movie/Torch mode when FLEN GPIO 117 is driven high).
+	 */
+	gpio-leds {
+		compatible = "gpio-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&rt8547_flset_default>;
+
+		led-torch {
+			label = "white:torch";
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&tlmm 117 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+	};
+
+	/*
+	 * Motor PWM: clk-pwm over GCC_GP2_CLK to gpio137 (haptics).
 	 */
 	vib_pwm: pwm {
 		compatible = "clk-pwm";
@@ -133,7 +150,7 @@
 		pinctrl-names = "default", "sleep";
 		pinctrl-0 = <&motor_pwm_active>;
 		pinctrl-1 = <&motor_pwm_sleep>;
-		status = "disabled";
+		status = "okay";
 	};
 };
 
@@ -197,6 +214,15 @@
 			regulator-min-microvolt = <1056000>;
 			regulator-max-microvolt = <1056000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l4c_1p8: ldo4 {
+			regulator-name = "vreg_l4c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
 		};
 
 		vreg_l6c_2p9: ldo6 {
@@ -312,16 +338,13 @@
 		pinctrl-0 = <&chg_int_default>;
 
 		/*
-		 * Haptic motor driver: disabled in the base DT; the haptics
-		 * overlay enables it together with the clk-pwm node. The MFD core
-		 * skips disabled subnodes (of_device_is_available), so the base
-		 * boot leaves the motor alone.
+		 * Haptic motor driver (Linear LRA over GCC_GP2 PWM + L10C).
 		 */
 		haptic {
 			compatible = "maxim,max77705-haptic";
 			haptic-supply = <&vreg_l10c_3p2>;
 			pwms = <&vib_pwm 0 50000>;
-			status = "disabled";
+			status = "okay";
 		};
 	};
 
@@ -830,6 +853,14 @@
 		bias-disable;
 		output-low;
 	};
+
+	rt8547_flset_default: rt8547-flset-state {
+		pins = "gpio126";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-high;
+	};
 };
 
 &sdhc_2 {
@@ -849,6 +880,24 @@
 	no-mmc;
 };
 
+&lpass_tlmm {
+	dmic23_active: dmic23-active-state {
+		clk-pins {
+			pins = "gpio8";
+			function = "dmic2_clk";
+			drive-strength = <8>;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio9";
+			function = "dmic2_data";
+			drive-strength = <8>;
+			input-enable;
+		};
+	};
+};
+
 &q6afedai {
 	dai@18 {
 		reg = <PRIMARY_TDM_RX_0>;
@@ -864,6 +913,10 @@
 &q6asmdai {
 	dai@0 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
 	};
 };
 
@@ -888,6 +941,14 @@
 		};
 	};
 
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
 	tertiary-tdm-rx-dai-link {
 		link-name = "Primary TDM Playback";
 
@@ -906,6 +967,29 @@
 			sound-dai = <&cs35l41_left 0>, <&cs35l41_right 0>;
 		};
 	};
+
+	va-dai-link {
+		link-name = "VA Capture";
+
+		cpu {
+			sound-dai = <&q6afedai VA_CODEC_DMA_TX_0>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&vamacro 0>;
+		};
+	};
+};
+
+&vamacro {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dmic01_active>, <&dmic23_active>;
+	vdd-micb-supply = <&vreg_s4a_1p8>;
+	qcom,dmic-sample-rate = <2400000>;
 };
 
 &uart6 {
@@ -932,8 +1016,6 @@
 
 	ports {
 		port@1 {
-			status = "disabled";
-
 			csiphy1_ep: endpoint {
 				clock-lanes = <7>;
 				data-lanes = <0 1 2 3>;
@@ -1005,7 +1087,7 @@
  * (downstream 8-bit 0x5a), MCLK1 at 19.2 MHz, four MIPI lanes into CSIPHY1.
  */
 &i2c2 {
-	status = "disabled";
+	status = "okay";
 
 	s5k3l6: camera@2d {
 		compatible = "samsung,s5k3l6";
@@ -1027,7 +1109,7 @@
 
 		power-domains = <&camcc TITAN_TOP_GDSC>;
 
-		status = "disabled";
+		status = "okay";
 
 		port {
 			s5k3l6_out: endpoint {
