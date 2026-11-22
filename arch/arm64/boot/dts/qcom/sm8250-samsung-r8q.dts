@@ -346,6 +346,16 @@
 			pwms = <&vib_pwm 0 50000>;
 			status = "okay";
 		};
+
+		/*
+		 * Integrated MUIC/USBC block (I2C companion at 0x25).
+		 * Provides USB cable detection via extcon and OTG VBUS boost.
+		 * Disabled by default; enable via overlay for OTG testing.
+		 */
+		max77705_muic: muic {
+			compatible = "maxim,max77705-muic";
+			status = "disabled";
+		};
 	};
 
 	max77705_charger: charger@69 {

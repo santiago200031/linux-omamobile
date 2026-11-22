@@ -221,7 +221,8 @@ static int max77705_muic_read_status(struct max77705_muic_info *info)
 
 	/* Read 11 bytes: STATUS1, STATUS2, BC_STATUS, CC_INT_M,
 	 * CC_STATUS0, CC_STATUS1, PD_STATUS0, PD_STATUS1,
-	 * UIC_INT_M, UIC_INT, CC_INT */
+	 * UIC_INT_M, UIC_INT, CC_INT
+	 */
 	ret = max77705_usbc_bulk_read(info, MAX77705_USBC_REG_USBC_STATUS1,
 				      11, info->status);
 	if (ret)
