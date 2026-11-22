@@ -495,6 +495,22 @@ config QCOM_IRQ_COMBINER
 	  Say yes here to add support for the IRQ combiner devices embedded
 	  in Qualcomm Technologies chips.
 
+config QCOM_PCI_MSI
+	bool "Qualcomm PCIe MSI controller support"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on PCI_MSI
+	select GENERIC_MSI_IRQ
+	select IRQ_MSI_LIB
+	select IRQ_MSI_IOMMU
+	help
+	  Say yes here to add support for the qcom,pci-msi doorbell used
+	  by Qualcomm PCIe root complexes (SM8250 and relatives) instead
+	  of the DesignWare iMSI-RX. Each root complex owns a memory
+	  doorbell with its own bank of 32 parent SPIs; the endpoint's
+	  MSI write is a normal translated DMA write and the block raises
+	  the selected SPI. A root complex points at its bank with
+	  "msi-parent".
+
 config IRQ_UNIPHIER_AIDET
 	bool "UniPhier AIDET support" if COMPILE_TEST
 	depends on ARCH_UNIPHIER || COMPILE_TEST
