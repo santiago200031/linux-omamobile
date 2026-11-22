@@ -298,9 +298,12 @@ static int max77705_muic_parse_cable(struct max77705_muic_info *info,
 
 	/*
 	 * If VBUS is detected, refine the cable type from BC 1.2 detection.
-	 * Without VBUS, CC_SOURCE still means OTG host mode (unpowered hub).
+	 * Without VBUS — or while we are CC_SOURCE driving OTG 5V VBUS —
+	 * keep CC_SOURCE as EXTCON_USB_HOST so self-supplied VBUS never flips
+	 * OTG host mode back to peripheral device mode.
 	 */
-	if (bc_status & MAX77705_USBC_BC_VBUSDET) {
+	if ((bc_status & MAX77705_USBC_BC_VBUSDET) &&
+	    cc_pin_state != MAX77705_USBC_CC_SOURCE) {
 		*chg_type = bc_status & MAX77705_USBC_BC_CHGTYP_MASK;
 
 		/* Map charger type to extcon charger cable */

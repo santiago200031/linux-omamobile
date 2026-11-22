@@ -25,6 +25,10 @@ properties:
   reg:
     maxItems: 1
 
+  extcon:
+    maxItems: 1
+    description: External connector device (MAX77705 MUIC/USBC) for OTG VBUS boost control.
+
 required:
   - compatible
   - reg
