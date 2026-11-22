@@ -118,6 +118,23 @@
 		regulator-always-on;
 		regulator-boot-on;
 	};
+
+	/*
+	 * Motor PWM: clk-pwm over GCC_GP2_CLK to gpio137 (haptics). Disabled in
+	 * the base DT; the haptics overlay enables it together with the haptic
+	 * subnode.
+	 */
+	vib_pwm: pwm {
+		compatible = "clk-pwm";
+		#pwm-cells = <2>;
+		assigned-clocks = <&gcc GCC_GP2_CLK_SRC>;
+		assigned-clock-parents = <&rpmhcc RPMH_CXO_CLK>;
+		clocks = <&gcc GCC_GP2_CLK>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&motor_pwm_active>;
+		pinctrl-1 = <&motor_pwm_sleep>;
+		status = "disabled";
+	};
 };
 
 &adsp {
@@ -226,6 +243,19 @@
 			regulator-boot-on;
 			regulator-always-on;
 		};
+
+		/*
+		 * Stock pm8150a_l10 (L10C): 3.2 V max/min. The base DT schema
+		 * (qcom,pm8150l-rpmh-regulators) cannot express the stock
+		 * init-voltage (3.0 V) or mode mask (0x02/0x04), so it is not
+		 * represented here.
+		 */
+		vreg_l10c_3p2: ldo10 {
+			regulator-name = "vreg_l10c_3p2";
+			regulator-min-microvolt = <3200000>;
+			regulator-max-microvolt = <3200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
 	};
 };
 
@@ -280,6 +310,19 @@
 		interrupt-controller;
 		pinctrl-names = "default";
 		pinctrl-0 = <&chg_int_default>;
+
+		/*
+		 * Haptic motor driver: disabled in the base DT; the haptics
+		 * overlay enables it together with the clk-pwm node. The MFD core
+		 * skips disabled subnodes (of_device_is_available), so the base
+		 * boot leaves the motor alone.
+		 */
+		haptic {
+			compatible = "maxim,max77705-haptic";
+			haptic-supply = <&vreg_l10c_3p2>;
+			pwms = <&vib_pwm 0 50000>;
+			status = "disabled";
+		};
 	};
 
 	max77705_charger: charger@69 {
@@ -767,6 +810,25 @@
 			drive-strength = <2>;
 			bias-pull-down;
 		};
+	};
+
+	/*
+	 * Motor PWM (haptics): gpio137 muxed to the GCC_GP2 clock output.
+	 * Mirrors the stock tlmm_motor_pwm states.
+	 */
+	motor_pwm_active: motor-pwm-active-state {
+		pins = "gpio137";
+		function = "gcc_gp2";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	motor_pwm_sleep: motor-pwm-sleep-state {
+		pins = "gpio137";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
 	};
 };
 
