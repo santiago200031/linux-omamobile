@@ -92,6 +92,9 @@ enum {
 #define CMD_STATUS_ISSUED		BIT(8)
 #define CMD_STATUS_COMPL		BIT(16)
 
+/* Match RPMH_TIMEOUT_MS so leaked TCS waits cannot wedge callers forever. */
+#define RPMH_TCS_CLAIM_TIMEOUT_MS	10000
+
 /*
  * Here's a high level overview of how all the registers in RPMH work
  * together:
@@ -661,10 +664,21 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 
 	spin_lock_irq(&drv->lock);
 
-	/* Wait forever for a free tcs. It better be there eventually! */
-	wait_event_lock_irq(drv->tcs_wait,
-			    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
-			    drv->lock);
+	/*
+	 * Bound the free-TCS wait: wait_event_lock_irq_timeout() re-acquires
+	 * drv->lock even when it times out, so drop the lock before returning.
+	 */
+	wait_event_lock_irq_timeout(drv->tcs_wait,
+				    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
+				    drv->lock,
+				    msecs_to_jiffies(RPMH_TCS_CLAIM_TIMEOUT_MS));
+	if (tcs_id < 0) {
+		spin_unlock_irq(&drv->lock);
+		dev_warn_ratelimited(drv->dev,
+				     "no free TCS within %d ms\n",
+				     RPMH_TCS_CLAIM_TIMEOUT_MS);
+		return -ETIMEDOUT;
+	}
 
 	tcs->req[tcs_id - tcs->offset] = msg;
 	set_bit(tcs_id, drv->tcs_in_use);
@@ -807,6 +821,56 @@ static bool rpmh_rsc_ctrlr_is_busy(struct rsc_drv *drv)
  * without holding the lock so other RPMh senders never stall on a slow or
  * unresponsive register dump.
  */
+/**
+ * rpmh_rsc_reclaim_timeout() - Reclaim the TCS held by a timed-out request.
+ * @drv: The RSC controller.
+ * @msg: The timed-out request to retire.
+ *
+ * Normally a TCS is only freed from tcs_tx_done(). If AOSS never completes a
+ * transfer, its TCS remains marked busy until every slot in the group leaks
+ * and rpmh_rsc_send_data() deadlocks. Locate @msg inside drv->lock, stop the
+ * TCS hardware while tcs_in_use still blocks re-allocation, clear the slot and
+ * pending IRQ bit, and wake waiters. Late IRQs see req == NULL and skip.
+ */
+void rpmh_rsc_reclaim_timeout(struct rsc_drv *drv, const struct tcs_request *msg)
+{
+	struct tcs_group *tcs;
+	unsigned long flags, max_tcs;
+	int tcs_id, reclaimed_id = -1;
+
+	tcs = get_tcs_for_msg(drv, msg);
+	if (IS_ERR(tcs) || !tcs->num_tcs)
+		return;
+
+	max_tcs = tcs->offset + tcs->num_tcs;
+
+	spin_lock_irqsave(&drv->lock, flags);
+	tcs_id = tcs->offset;
+	for_each_set_bit_from(tcs_id, drv->tcs_in_use, max_tcs) {
+		if (tcs->req[tcs_id - tcs->offset] != msg)
+			continue;
+
+		tcs->req[tcs_id - tcs->offset] = NULL;
+		__tcs_set_trigger(drv, tcs_id, false);
+		write_tcs_reg_sync(drv, drv->regs[RSC_DRV_CMD_ENABLE],
+				   tcs_id, 0);
+		writel_relaxed(BIT(tcs_id),
+			       drv->tcs_base + drv->regs[RSC_DRV_IRQ_CLEAR]);
+		if (!drv->tcs[ACTIVE_TCS].num_tcs)
+			enable_tcs_irq(drv, tcs_id, false);
+		clear_bit(tcs_id, drv->tcs_in_use);
+		reclaimed_id = tcs_id;
+		break;
+	}
+	spin_unlock_irqrestore(&drv->lock, flags);
+
+	if (reclaimed_id >= 0) {
+		dev_warn(drv->dev, "TCS %d reclaimed after timeout\n",
+			 reclaimed_id);
+		wake_up_all(&drv->tcs_wait);
+	}
+}
+
 void rpmh_rsc_dump_state(struct rsc_drv *drv)
 {
 	DECLARE_BITMAP(in_use, MAX_TCS_NR);
