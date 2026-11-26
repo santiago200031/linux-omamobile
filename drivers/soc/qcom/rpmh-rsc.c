@@ -800,6 +800,52 @@ static bool rpmh_rsc_ctrlr_is_busy(struct rsc_drv *drv)
 }
 
 /**
+ * rpmh_rsc_dump_state() - Log active TCS state after an RPMh timeout.
+ * @drv: The RSC controller.
+ *
+ * Snapshots @drv->tcs_in_use under @drv->lock, then reads hardware registers
+ * without holding the lock so other RPMh senders never stall on a slow or
+ * unresponsive register dump.
+ */
+void rpmh_rsc_dump_state(struct rsc_drv *drv)
+{
+	DECLARE_BITMAP(in_use, MAX_TCS_NR);
+	unsigned long flags;
+	u32 irq_en, irq_st;
+	int i;
+
+	spin_lock_irqsave(&drv->lock, flags);
+	bitmap_copy(in_use, drv->tcs_in_use, drv->num_tcs);
+	spin_unlock_irqrestore(&drv->lock, flags);
+
+	irq_en = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_ENABLE]);
+	irq_st = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
+	dev_err(drv->dev, "timeout: tcs_in_use=%*pbl irq_en=%#x irq_st=%#x\n",
+		drv->num_tcs, in_use, irq_en, irq_st);
+
+	for (i = 0; i < drv->num_tcs; i++) {
+		u32 ctrl = read_tcs_reg(drv, drv->regs[RSC_DRV_CONTROL], i);
+		u32 stat = read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], i);
+		u32 cmd_en = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], i);
+		u32 addr = 0, cmd_stat = 0;
+
+		if (!test_bit(i, in_use) && !cmd_en &&
+		    !(ctrl & TCS_AMC_MODE_ENABLE))
+			continue;
+
+		if (cmd_en) {
+			int j = __ffs(cmd_en);
+
+			addr = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_ADDR], i, j);
+			cmd_stat = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], i, j);
+		}
+		dev_err(drv->dev,
+			"tcs[%d]: ctrl=%#x stat=%#x cmd_en=%#x addr=%#x cmd_stat=%#x\n",
+			i, ctrl, stat, cmd_en, addr, cmd_stat);
+	}
+}
+
+/**
  * rpmh_rsc_write_next_wakeup() - Write next wakeup in CONTROL_TCS.
  * @drv: The controller
  *
