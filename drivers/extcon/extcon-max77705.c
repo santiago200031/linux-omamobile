@@ -16,6 +16,7 @@
  * Copyright (C) 2025 Omarchy Mobile contributors
  */
 
+#include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/extcon-provider.h>
 #include <linux/i2c.h>
@@ -25,6 +26,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/string.h>
 #include <linux/usb/role.h>
 #include <linux/workqueue.h>
 
@@ -52,17 +54,24 @@
 #define MAX77705_USBC_BC_VBUSDET			BIT(7)
 #define MAX77705_USBC_BC_CHGTYP_MASK		GENMASK(1, 0)
 
-/* CC_STATUS0/1 bits */
+/* CC_STATUS0 bits (0x0A) */
 #define MAX77705_USBC_CC_CCSTAT_MASK		GENMASK(2, 0)
+#define MAX77705_USBC_CC_CCVCNSTAT		BIT(3)
 #define MAX77705_USBC_CC_CCISTAT_MASK		GENMASK(5, 4)
 #define MAX77705_USBC_CC_CCPINSTAT_MASK		GENMASK(7, 6)
+
+/* CCPinStat values */
+#define MAX77705_USBC_CCPIN_NO_DET		0
+#define MAX77705_USBC_CCPIN_CC1			1
+#define MAX77705_USBC_CCPIN_CC2			2
+#define MAX77705_USBC_CCPIN_AUDIO		3
 
 /* USBC_STATUS1 bits */
 #define MAX77705_USBC_UIDADC_MASK			GENMASK(2, 0)
 #define MAX77705_USBC_VBADC_MASK			GENMASK(7, 4)
 
-/* Interrupt masks (1 = masked, 0 = unmasked; keep unused PD/VDM masked) */
-#define MAX77705_USBC_UIC_INT_M_INIT		0x04
+/* Interrupt masks (1 = masked, 0 = unmasked; keep APC/PD/VDM masked) */
+#define MAX77705_USBC_UIC_INT_M_INIT		0x84
 #define MAX77705_USBC_CC_INT_M_INIT		0x20
 #define MAX77705_USBC_PD_INT_M_INIT		0xFF
 #define MAX77705_USBC_VDM_INT_M_INIT		0xFF
@@ -99,8 +108,42 @@
 /* Maximum I2C read length for status registers */
 #define MAX77705_USBC_MAX_READ_LEN		16
 
-/* Delay for cable detection debounce */
-#define MAX77705_USBC_DETECT_DELAY_MS		100
+/* Delay for cable detection debounce (kept short for Type-C tSrcTurnOn) */
+#define MAX77705_USBC_DETECT_DELAY_MS		30
+
+/* USBC opcode protocol (register 0x21 / 0x22) */
+#define MAX77705_USBC_REG_OPCODE		0x21
+#define MAX77705_USBC_REG_OPCODE_END		0x41
+
+/* Opcode commands supported by the MAX77705 USBC MCU */
+#define MAX77705_USBC_OPCODE_CTRL1_W		0x06
+#define MAX77705_USBC_OPCODE_CCCTRL1_W		0x0c
+
+/*
+ * CTRL1_W (MUIC D+/D- analog switch) values:
+ *   bit 7: NoBCComp (0 = compare with BC1.2, 1 = manual override)
+ *   bits 5:3: COMP2SW (D+: 000 = open, 001 = USB)
+ *   bits 2:0: COMN1SW (D-: 000 = open, 001 = USB)
+ */
+#define MAX77705_USBC_CTRL1_COM_OPEN		0x00
+#define MAX77705_USBC_CTRL1_COM_USB		0x09
+#define MAX77705_USBC_CTRL1_COM_USB_MANUAL	0x89
+#define MAX77705_USBC_CTRL1_UNSET		0xff
+
+/* CCCTRL1_W bits: CC detection + DRP role switching + accessory detection */
+#define MAX77705_USBC_CCCTRL1_SRC_SNK		BIT(4)
+#define MAX77705_USBC_CCCTRL1_SNK_SRC		BIT(3)
+#define MAX77705_USBC_CCCTRL1_DBG_EN		BIT(2)
+#define MAX77705_USBC_CCCTRL1_AUD_EN		BIT(1)
+#define MAX77705_USBC_CCCTRL1_DET_EN		BIT(0)
+#define MAX77705_USBC_CCCTRL1_W_BASE	(MAX77705_USBC_CCCTRL1_SRC_SNK | \
+					 MAX77705_USBC_CCCTRL1_SNK_SRC | \
+					 MAX77705_USBC_CCCTRL1_DBG_EN | \
+					 MAX77705_USBC_CCCTRL1_AUD_EN | \
+					 MAX77705_USBC_CCCTRL1_DET_EN)
+
+/* Maximum data bytes per opcode write */
+#define MAX77705_USBC_OPCODE_MAX_DATA		32
 
 /*
  * struct max77705_muic_info - MAX77705 MUIC/USBC driver context
@@ -134,6 +177,7 @@ struct max77705_muic_info {
 	int prev_cable_type;
 	int prev_chg_type;
 	int prev_gnd_type;
+	u8 prev_usb_path;
 
 	u8 status[MAX77705_USBC_MAX_READ_LEN];
 };
@@ -206,6 +250,111 @@ static int max77705_usbc_bulk_read(struct max77705_muic_info *info,
 }
 
 /*
+ * max77705_usbc_opcode_write - Send a MAX77705 USBC opcode command
+ * @info: driver context
+ * @opcode: opcode command byte (e.g. OPCODE_CCCTRL1_W)
+ * @data: data bytes (may be NULL)
+ * @len: number of data bytes (0..MAX77705_USBC_OPCODE_MAX_DATA)
+ *
+ * Implements the USBC "opcode" protocol: a bulk write to REG_OPCODE
+ * (0x21) containing [opcode, data...], followed by a REG_OPCODE_END
+ * (0x41) write of 0x00 that terminates the sequence.
+ *
+ * Returns 0 on success, negative errno on failure.
+ */
+static int max77705_usbc_opcode_write(struct max77705_muic_info *info,
+				      u8 opcode, const u8 *data, int len)
+{
+	struct i2c_client *i2c = info->i2c;
+	struct i2c_msg msg;
+	u8 buf[2 + MAX77705_USBC_OPCODE_MAX_DATA];
+	int ret;
+
+	if (!i2c)
+		return -EINVAL;
+	if (len < 0 || len > MAX77705_USBC_OPCODE_MAX_DATA)
+		return -EINVAL;
+	if (len && !data)
+		return -EINVAL;
+
+	/* Single I2C write transaction: [REG_OPCODE (0x21), opcode, data...] */
+	buf[0] = MAX77705_USBC_REG_OPCODE;
+	buf[1] = opcode;
+	if (len)
+		memcpy(&buf[2], data, len);
+
+	msg.addr = i2c->addr;
+	msg.flags = 0;
+	msg.len = 2 + len;
+	msg.buf = buf;
+
+	ret = i2c_transfer(i2c->adapter, &msg, 1);
+	if (ret != 1) {
+		if (ret >= 0)
+			ret = -EIO;
+		dev_err(info->dev, "opcode 0x%02x write failed: %d\n", opcode, ret);
+		return ret;
+	}
+
+	/* Commit the opcode to the USBC MCU when payload didn't reach 0x41 */
+	if (len < MAX77705_USBC_OPCODE_MAX_DATA) {
+		ret = i2c_smbus_write_byte_data(i2c,
+						MAX77705_USBC_REG_OPCODE_END,
+						0x00);
+		if (ret) {
+			dev_err(info->dev, "opcode 0x%02x end-write failed: %d\n",
+				opcode, ret);
+			return ret;
+		}
+	}
+
+	/* Allow the USBC MCU to process the command before any next opcode */
+	usleep_range(10000, 15000);
+
+	return 0;
+}
+
+static void max77705_muic_set_usb_path(struct max77705_muic_info *info,
+				       u8 path)
+{
+	int ret;
+
+	if (path == info->prev_usb_path)
+		return;
+
+	ret = max77705_usbc_opcode_write(info, MAX77705_USBC_OPCODE_CTRL1_W,
+					 &path, 1);
+	if (ret) {
+		dev_warn(info->dev, "failed to set MUIC USB path 0x%02x: %d\n",
+			 path, ret);
+		return;
+	}
+
+	info->prev_usb_path = path;
+	dev_dbg(info->dev, "MUIC USB path -> 0x%02x\n", path);
+}
+
+/*
+ * max77705_muic_enable_source - Enable the USBC MCU's Type-C state machine
+ * @info: driver context
+ *
+ * Sends OPCODE_CCCTRL1_W enabling CC detection and source<->sink role
+ * switching (BIT_CCSrcSnk | BIT_CCSnkSrc | BIT_CCDetEn). Without this
+ * configuration the MCU leaves an unpowered USB-C sink (bus-powered hub)
+ * in a passive state: CC_STATUS0 never flips to cc_SOURCE (2), no CC_INT
+ * fires, and the phone never enters OTG host mode.
+ *
+ * Returns 0 on success, negative errno on failure.
+ */
+static int max77705_muic_enable_source(struct max77705_muic_info *info)
+{
+	u8 val = MAX77705_USBC_CCCTRL1_W_BASE;
+
+	return max77705_usbc_opcode_write(info, MAX77705_USBC_OPCODE_CCCTRL1_W,
+					  &val, 1);
+}
+
+/*
  * max77705_muic_read_status - Read USBC status registers
  * @info: driver context
  *
@@ -250,6 +399,8 @@ static int max77705_muic_parse_cable(struct max77705_muic_info *info,
 				     int *gnd_type)
 {
 	u8 bc_status, cc_status0, cc_status1, uidadc;
+	u8 cc_pin, cc_istat;
+	bool cc_vconn;
 	int cc_pin_state;
 
 	if (!cable_type || !chg_type || !gnd_type)
@@ -276,10 +427,33 @@ static int max77705_muic_parse_cable(struct max77705_muic_info *info,
 		break;
 	}
 
-	/* Determine CC pin state from CC_STATUS registers */
-	cc_pin_state = (cc_status1 & MAX77705_USBC_CC_CCSTAT_MASK);
+	/* Determine CC pin state from CC_STATUS0 (0x0A) */
+	cc_pin = FIELD_GET(MAX77705_USBC_CC_CCPINSTAT_MASK, cc_status0);
+	cc_istat = FIELD_GET(MAX77705_USBC_CC_CCISTAT_MASK, cc_status0);
+	cc_vconn = !!(cc_status0 & MAX77705_USBC_CC_CCVCNSTAT);
+	cc_pin_state = FIELD_GET(MAX77705_USBC_CC_CCSTAT_MASK, cc_status0);
+	dev_dbg(info->dev,
+		"usbc status: bc=0x%02x cc0=0x%02x cc1=0x%02x uid=%u (pin=%u istat=%u vconn=%u stat=%d)\n",
+		bc_status, cc_status0, cc_status1, uidadc,
+		cc_pin, cc_istat, cc_vconn, cc_pin_state);
 	switch (cc_pin_state) {
 	case MAX77705_USBC_CC_NO_CONNECTION:
+		/*
+		 * With auto-VBUS disabled on MAX77705 FW v6.1, attaching an
+		 * unpowered Type-C sink (e.g. a bus-powered USB-C hub with
+		 * Rd+Ra) asserts CCPinStat (CC1 or CC2) and VCONN with
+		 * CCIStat == NOT_IN_UFP while leaving CCStat == 0 until 5V
+		 * VBUS is sourced. Treat an active CC1/CC2 non-UFP attach as
+		 * USB_HOST so the charger enables 5V OTG boost and dwc3
+		 * enters host mode.
+		 */
+		if ((cc_pin == MAX77705_USBC_CCPIN_CC1 ||
+		     cc_pin == MAX77705_USBC_CCPIN_CC2) &&
+		    cc_istat == MAX77705_USBC_CCI_NOT_IN_UFP)
+			*cable_type = EXTCON_USB_HOST;
+		else
+			*cable_type = EXTCON_NONE;
+		break;
 	case MAX77705_USBC_CC_AUDIO_ACCESSORY:
 	case MAX77705_USBC_CC_DEBUG_ACCESSORY:
 	case MAX77705_USBC_CC_ERROR:
@@ -298,12 +472,12 @@ static int max77705_muic_parse_cable(struct max77705_muic_info *info,
 
 	/*
 	 * If VBUS is detected, refine the cable type from BC 1.2 detection.
-	 * Without VBUS — or while we are CC_SOURCE driving OTG 5V VBUS —
-	 * keep CC_SOURCE as EXTCON_USB_HOST so self-supplied VBUS never flips
-	 * OTG host mode back to peripheral device mode.
+	 * Without VBUS — or while we are in OTG host mode driving 5V VBUS —
+	 * keep EXTCON_USB_HOST so self-supplied VBUS never flips OTG host
+	 * mode back to peripheral device mode.
 	 */
 	if ((bc_status & MAX77705_USBC_BC_VBUSDET) &&
-	    cc_pin_state != MAX77705_USBC_CC_SOURCE) {
+	    *cable_type != EXTCON_USB_HOST) {
 		*chg_type = bc_status & MAX77705_USBC_BC_CHGTYP_MASK;
 
 		/* Map charger type to extcon charger cable */
@@ -364,8 +538,9 @@ static void max77705_muic_report_cable(struct max77705_muic_info *info)
 		extcon_set_state_sync(info->edev, info->prev_cable_type, false);
 		extcon_set_state_sync(info->edev, cable_type, true);
 		info->prev_cable_type = cable_type;
-		dev_info(info->dev, "cable: %d -> %d\n", old_cable,
-			 cable_type);
+		dev_info(info->dev, "cable: %d -> %d (bc=0x%02x cc0=0x%02x cc1=0x%02x)\n",
+			 old_cable, cable_type, info->status[2],
+			 info->status[4], info->status[5]);
 	}
 
 	/* Report ground type change (for USB_HOST / JIG) */
@@ -378,6 +553,15 @@ static void max77705_muic_report_cable(struct max77705_muic_info *info)
 	/* Charger type tracking (for future use) */
 	if (chg_type != info->prev_chg_type)
 		info->prev_chg_type = chg_type;
+
+	/* Route the MUIC D+/D- analog switch to AP USB when attached */
+	if (cable_type == EXTCON_USB_HOST || gnd_type == EXTCON_USB_HOST)
+		max77705_muic_set_usb_path(info,
+					   MAX77705_USBC_CTRL1_COM_USB_MANUAL);
+	else if (cable_type == EXTCON_USB)
+		max77705_muic_set_usb_path(info, MAX77705_USBC_CTRL1_COM_USB);
+	else
+		max77705_muic_set_usb_path(info, MAX77705_USBC_CTRL1_COM_OPEN);
 
 	/* Notify optional USB role switch (host when CC_SOURCE / GND, else device) */
 	if (info->role_sw) {
@@ -430,7 +614,7 @@ static irqreturn_t max77705_muic_irq_thread(int irq, void *dev_id)
 	max77705_muic_clear_irqs(info);
 	mutex_unlock(&info->lock);
 
-	queue_delayed_work(system_wq, &info->wq_detcable,
+	queue_delayed_work(system_dfl_wq, &info->wq_detcable,
 			   msecs_to_jiffies(MAX77705_USBC_DETECT_DELAY_MS));
 
 	return IRQ_HANDLED;
@@ -504,6 +688,7 @@ static int max77705_muic_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	info->dev = dev;
+	info->prev_usb_path = MAX77705_USBC_CTRL1_UNSET;
 	platform_set_drvdata(pdev, info);
 	mutex_init(&info->lock);
 	INIT_DELAYED_WORK(&info->wq_detcable, max77705_muic_detect_cable_work);
@@ -534,6 +719,15 @@ static int max77705_muic_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to initialize USBC registers\n");
 
+	/*
+	 * Enable the USBC MCU's Type-C state machine (CC detection + DRP
+	 * role switching). Non-fatal: the legacy charging path must keep
+	 * working even if the opcode write is unsupported.
+	 */
+	ret = max77705_muic_enable_source(info);
+	if (ret)
+		dev_warn(dev, "failed to enable USBC Type-C state machine (%d)\n", ret);
+
 	/* Initialize extcon device before arming IRQ */
 	edev = devm_extcon_dev_allocate(dev, max77705_muic_cable);
 	if (IS_ERR(edev))
@@ -548,6 +742,7 @@ static int max77705_muic_probe(struct platform_device *pdev)
 	/* Initial cable detection */
 	mutex_lock(&info->lock);
 	max77705_muic_report_cable(info);
+	max77705_muic_clear_irqs(info);
 	mutex_unlock(&info->lock);
 
 	irq = platform_get_irq(pdev, 0);
