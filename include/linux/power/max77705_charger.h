@@ -193,6 +193,7 @@ struct max77705_charger_data {
 	struct extcon_dev	*edev;
 	struct notifier_block	extcon_nb;
 	bool			otg_enabled;
+	unsigned int		otg_saved_int_mask;
 	struct power_supply	*psy_chg;
 };
 

@@ -48,6 +48,9 @@ static irqreturn_t max77705_aicl_irq(int irq, void *irq_drv_data)
 	unsigned int regval, irq_status;
 	int err;
 
+	if (READ_ONCE(chg->otg_enabled))
+		return IRQ_HANDLED;
+
 	err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &irq_status);
 	if (err < 0)
 		return IRQ_HANDLED;
@@ -55,9 +58,12 @@ static irqreturn_t max77705_aicl_irq(int irq, void *irq_drv_data)
 	// irq is fiered at the end of current decrease sequence too
 	// early check AICL_I bit to guard against that excess irq call
 	while (!(irq_status & BIT(MAX77705_AICL_I))) {
+		if (READ_ONCE(chg->otg_enabled))
+			break;
+
 		err = regmap_field_read(chg->rfield[MAX77705_CHG_CHGIN_LIM], &regval);
-		if (err < 0)
-			return IRQ_HANDLED;
+		if (err < 0 || !regval)
+			break;
 
 		regval--;
 
@@ -118,12 +124,17 @@ static int max77705_charger_enable(struct max77705_charger_data *chg)
 static void max77705_charger_disable(void *data)
 {
 	struct max77705_charger_data *chg = data;
+	unsigned int dummy;
 	int rv;
 
-	if (chg->otg_enabled) {
+	if (READ_ONCE(chg->otg_enabled)) {
 		regmap_field_write(chg->rfield[MAX77705_MODE],
 				   MAX77705_CHG_MASK | MAX77705_BUCK_MASK);
-		chg->otg_enabled = false;
+		msleep(50);
+		regmap_read(chg->regmap, MAX77705_CHG_REG_INT, &dummy);
+		WRITE_ONCE(chg->otg_enabled, false);
+		regmap_write(chg->regmap, MAX77705_CHG_REG_INT_MASK,
+			     chg->otg_saved_int_mask);
 	}
 
 	rv = regmap_field_write(chg->rfield[MAX77705_CHG_EN], MAX77705_CHG_DISABLE);
@@ -507,34 +518,61 @@ static void max77705_otg_work(struct work_struct *work)
 	if (host < 0)
 		return;
 
-	if (host && !chg->otg_enabled) {
+	if (host && !READ_ONCE(chg->otg_enabled)) {
 		int online = 0;
+		unsigned int otg_mask = BIT(MAX77705_CHG_I) |
+					BIT(MAX77705_CHGIN_I) |
+					BIT(MAX77705_AICL_I);
 
 		/* Never drive 5V OTG boost against an externally powered VBUS */
 		if (!max77705_get_online(chg->regmap, &online) && online)
 			return;
 
-		err = regmap_field_write(chg->rfield[MAX77705_MODE], 0);
+		/*
+		 * Mask CHG_I, CHGIN_I and AICL_I while boosting 5V onto VBUS
+		 * so back-fed voltage does not trigger false charger/AICL IRQs
+		 * on the shared PMIC interrupt thread.
+		 */
+		err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_MASK,
+				  &chg->otg_saved_int_mask);
 		if (!err)
-			err = regmap_field_write(chg->rfield[MAX77705_MODE],
-						 MAX77705_OTG_CTRL);
+			regmap_update_bits(chg->regmap,
+					   MAX77705_CHG_REG_INT_MASK,
+					   otg_mask, otg_mask);
+
+		WRITE_ONCE(chg->otg_enabled, true);
+
+		/*
+		 * Transition CHG+BUCK (0x05) -> CHG+BUCK+BOOST+OTG (0x0F),
+		 * keeping BUCK_EN set so VSYS never drops during the switch.
+		 */
+		err = regmap_field_write(chg->rfield[MAX77705_MODE],
+					 MAX77705_OTG_CTRL |
+					 MAX77705_BUCK_MASK |
+					 MAX77705_CHG_MASK);
 		if (err) {
+			WRITE_ONCE(chg->otg_enabled, false);
+			regmap_write(chg->regmap, MAX77705_CHG_REG_INT_MASK,
+				     chg->otg_saved_int_mask);
 			dev_err(chg->dev, "failed to enable OTG boost: %d\n", err);
 			return;
 		}
-		chg->otg_enabled = true;
 		dev_info(chg->dev, "OTG 5V VBUS boost enabled\n");
-	} else if (!host && chg->otg_enabled) {
-		err = regmap_field_write(chg->rfield[MAX77705_MODE], 0);
-		if (!err)
-			err = regmap_field_write(chg->rfield[MAX77705_MODE],
-						 MAX77705_CHG_MASK |
-						 MAX77705_BUCK_MASK);
+	} else if (!host && READ_ONCE(chg->otg_enabled)) {
+		unsigned int dummy;
+
+		err = regmap_field_write(chg->rfield[MAX77705_MODE],
+					 MAX77705_CHG_MASK |
+					 MAX77705_BUCK_MASK);
 		if (err) {
 			dev_err(chg->dev, "failed to disable OTG boost: %d\n", err);
 			return;
 		}
-		chg->otg_enabled = false;
+		msleep(50);
+		regmap_read(chg->regmap, MAX77705_CHG_REG_INT, &dummy);
+		WRITE_ONCE(chg->otg_enabled, false);
+		regmap_write(chg->regmap, MAX77705_CHG_REG_INT_MASK,
+			     chg->otg_saved_int_mask);
 		dev_info(chg->dev, "OTG 5V VBUS boost disabled\n");
 	}
 	power_supply_changed(chg->psy_chg);
