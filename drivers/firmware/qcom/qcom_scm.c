@@ -2156,6 +2156,41 @@ static int qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
 	return 0;
 }
 
+int qcom_scm_qseecom_raw_call(u32 owner, u32 svc, u32 cmd, u32 arginfo,
+			      const u64 *args, size_t nargs,
+			      u64 *result, u64 *resp_type, u64 *data)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	int status;
+
+	if (!__scm)
+		return -ENODEV;
+	if (nargs > MAX_QCOM_SCM_ARGS)
+		return -EINVAL;
+
+	desc.owner = owner;
+	desc.svc = svc;
+	desc.cmd = cmd;
+	desc.arginfo = arginfo;
+	if (nargs && args)
+		memcpy(desc.args, args, nargs * sizeof(*args));
+
+	mutex_lock(&qcom_scm_qseecom_call_lock);
+	status = __qcom_scm_qseecom_call(&desc, &res);
+	mutex_unlock(&qcom_scm_qseecom_call_lock);
+
+	if (result)
+		*result = res.result;
+	if (resp_type)
+		*resp_type = res.resp_type;
+	if (data)
+		*data = res.data;
+
+	return status;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_raw_call);
+
 /**
  * qcom_scm_qseecom_get_version() - Query the QSEECOM version.
  * @version: Pointer where the QSEECOM version will be stored.
@@ -2165,12 +2200,15 @@ static int qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
  *
  * Return: Zero on success, nonzero on failure.
  */
-static int qcom_scm_qseecom_get_version(u32 *version)
+int qcom_scm_qseecom_get_version(u32 *version)
 {
 	struct qcom_scm_desc desc = {};
 	struct qcom_scm_qseecom_resp res = {};
 	u32 feature = 10;
 	int ret;
+
+	if (!__scm)
+		return -ENODEV;
 
 	desc.owner = QSEECOM_TZ_OWNER_SIP;
 	desc.svc = QSEECOM_TZ_SVC_INFO;
@@ -2185,6 +2223,7 @@ static int qcom_scm_qseecom_get_version(u32 *version)
 	*version = res.result;
 	return 0;
 }
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_get_version);
 
 /**
  * qcom_scm_qseecom_app_get_id() - Query the app ID for a given QSEE app name.

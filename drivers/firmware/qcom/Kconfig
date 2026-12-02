@@ -91,6 +91,18 @@ config QCOM_QSEECOM_UEFISECAPP
 	  operations to allow the kernel accessing EFI variables, and via that also
 	  provide user-space with access to EFI variables via efivarfs.
 
+config QCOM_QSEECOM_USER
+	tristate "Qualcomm QSEECOM /dev/qseecom userspace interface"
+	depends on QCOM_QSEECOM && DMA_SHARED_BUFFER && OF
+	select FW_LOADER
+	help
+	  Exposes /dev/qseecom backed by mainline qcom_scm and DMA-BUF shared
+	  memory bridges for vendor QSEE clients and listener daemons (such as
+	  qseecomd and TrustZone biometric apps).
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called qcom_qseecom_user.
+
 	  Select Y here to provide access to EFI variables on the aforementioned
 	  platforms.
 
