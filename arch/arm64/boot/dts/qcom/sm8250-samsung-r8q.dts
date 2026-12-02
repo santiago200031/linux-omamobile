@@ -25,6 +25,20 @@
 		voltage-min-design-microvolt = <3400000>;
 	};
 
+	fingerprint_sensor: fingerprint {
+		compatible = "goodix,gw9558x";
+		pinctrl-names = "default";
+		pinctrl-0 = <&fps_rst_default>, <&fps_ldo_default>;
+		power-gpios = <&tlmm 67 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 131 GPIO_ACTIVE_HIGH>;
+		goodix,chip-id = "GW9558";
+		goodix,position = "11.41,0.00,9.10,9.10,14.80,14.80,12.00,12.00,5.00";
+		goodix,model-info = "G781";
+		goodix,rb = "525,215,-1,FFFFFF";
+		spi-max-frequency = <25000000>;
+		status = "disabled";
+	};
+
 	qca6390_pmu: qca6390-pmu {
 		compatible = "qcom,qca6390-pmu";
 
@@ -706,6 +720,18 @@
 		bias-pull-down;
 	};
 
+	fps_ldo_default: fps-ldo-default-state {
+		pins = "gpio67";
+		function = "gpio";
+		bias-pull-down;
+	};
+
+	fps_rst_default: fps-rst-default-state {
+		pins = "gpio131";
+		function = "gpio";
+		bias-pull-down;
+	};
+
 	pri_tdm_active: pri-tdm-active-state {
 		sck-pins {
 			pins = "gpio138";
@@ -1131,4 +1157,16 @@
 			};
 		};
 	};
+};
+
+&soc {
+	qseecom: qseecom@82400000 {
+		compatible = "qcom,qseecom";
+		reg = <0x0 0x82400000 0x0 0x3a00000>;
+		status = "disabled";
+	};
+};
+
+&scm {
+	qcom,appsbl-qseecom-support;
 };
