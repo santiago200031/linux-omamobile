@@ -13,12 +13,16 @@
  */
 
 #include <linux/backlight.h>
+#include <linux/cleanup.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
@@ -35,6 +39,15 @@
 #define S6E3FC3_MIN_BRIGHTNESS		4
 
 #define S6E3FC3_WRCTRLD_BCTRL		0x20
+#define S6E3FC3_WRCTRLD_HBM		0xe0
+
+/* Safety timeout for optical fingerprint HBM illumination */
+#define S6E3FC3_LHBM_TIMEOUT_MS		3000
+
+static bool allow_lhbm;
+module_param(allow_lhbm, bool, 0644);
+MODULE_PARM_DESC(allow_lhbm,
+		 "Allow high brightness mode for the optical fingerprint sensor");
 
 struct s6e3fc3_desc {
 	const struct drm_display_mode *modes;
@@ -46,19 +59,26 @@ struct s6e3fc3_desc {
 	bool wrap_lvl0_on_off;
 	bool has_te2;
 	bool has_c2_9d;
+	bool has_r8q_hbm;
 	void (*init)(struct mipi_dsi_multi_context *ctx);
 };
 
 struct s6e3fc3 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
+	struct backlight_device *bl;
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data *supplies;
 	struct regulator *avdd_supply;
 	struct regulator *vdd3_supply;
 	const struct s6e3fc3_desc *desc;
 	struct drm_dsc_config dsc;
+	struct mutex lock; /* serializes DSI state and HBM transitions */
+	struct delayed_work lhbm_off_work;
+	unsigned int lhbm_timeout_ms;
+	bool prepared;
 	bool display_off;
+	bool lhbm;
 };
 
 static const struct regulator_bulk_data s6e3fc3_supplies[] = {
@@ -306,11 +326,184 @@ static void s6e3fc3_set_display_off(struct s6e3fc3 *ctx,
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x9f, 0x5a, 0x5a);
 }
 
+static int s6e3fc3_r8q_set_hbm(struct s6e3fc3 *ctx, bool on)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	u16 dbv = S6E3FC3_MIN_BRIGHTNESS;
+
+	lockdep_assert_held(&ctx->lock);
+
+	if (ctx->bl)
+		dbv = max_t(u16, backlight_get_brightness(ctx->bl),
+			    S6E3FC3_MIN_BRIGHTNESS);
+
+	s6e3fc3_unlock_lvl2(&dsi_ctx);
+	if (on) {
+		/* samsung,gamma_mode2_hbm_tx_cmds_revA (S6E3FC3_AMS646YD01) */
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x91, 0x63);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x63, 0x20);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0x03, 0x63);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x63, 0xf1, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					     S6E3FC3_WRCTRLD_HBM);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+					     0x03, 0xff);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5, 0x14);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0x03, 0x63);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x63, 0xf0, 0x07);
+	} else {
+		u8 dbv_cmd[3] = {
+			MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+			(dbv >> 8) & 0xff,
+			dbv & 0xff,
+		};
+
+		/* samsung,gamma_mode2_normal_tx_cmds_revA + restore DBV */
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x91, 0x63);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x63, 0x60);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0x03, 0x63);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x63, 0xf1, 0x07);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					     S6E3FC3_WRCTRLD_BCTRL);
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, dbv_cmd,
+						sizeof(dbv_cmd));
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5, 0x14);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0x03, 0x63);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x63, 0xf0, 0x00);
+	}
+	s6e3fc3_freq_update(&dsi_ctx);
+	s6e3fc3_lock_lvl2(&dsi_ctx);
+
+	if (!dsi_ctx.accum_err)
+		ctx->lhbm = on;
+
+	return dsi_ctx.accum_err;
+}
+
+static void s6e3fc3_lhbm_stop(struct s6e3fc3 *ctx)
+{
+	lockdep_assert_held(&ctx->lock);
+
+	if (!ctx->lhbm)
+		return;
+	cancel_delayed_work(&ctx->lhbm_off_work);
+	if (ctx->prepared)
+		s6e3fc3_r8q_set_hbm(ctx, false);
+	ctx->lhbm = false;
+	if (ctx->bl)
+		sysfs_notify(&ctx->bl->dev.kobj, NULL, "local_hbm_mode");
+}
+
+static void s6e3fc3_lhbm_off_work(struct work_struct *work)
+{
+	struct s6e3fc3 *ctx = container_of(to_delayed_work(work),
+					   struct s6e3fc3, lhbm_off_work);
+
+	guard(mutex)(&ctx->lock);
+	if (ctx->lhbm) {
+		dev_info(&ctx->dsi->dev, "local HBM timed out\n");
+		s6e3fc3_lhbm_stop(ctx);
+	}
+}
+
+static ssize_t local_hbm_mode_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct s6e3fc3 *ctx = bl_get_data(to_backlight_device(dev));
+
+	return sysfs_emit(buf, "%d\n", ctx->lhbm);
+}
+
+static ssize_t local_hbm_mode_store(struct device *dev,
+				    struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	struct backlight_device *bl = to_backlight_device(dev);
+	struct s6e3fc3 *ctx = bl_get_data(bl);
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+	if (on && !allow_lhbm)
+		return -EPERM;
+
+	guard(mutex)(&ctx->lock);
+	if (!on) {
+		s6e3fc3_lhbm_stop(ctx);
+		return count;
+	}
+	if (!ctx->prepared || ctx->display_off ||
+	    backlight_is_blank(bl) || !backlight_get_brightness(bl))
+		return -EPERM;
+	if (ctx->lhbm) {
+		mod_delayed_work(system_dfl_wq, &ctx->lhbm_off_work,
+				 msecs_to_jiffies(ctx->lhbm_timeout_ms));
+		return count;
+	}
+
+	ret = s6e3fc3_r8q_set_hbm(ctx, true);
+	if (ret)
+		return ret;
+	queue_delayed_work(system_dfl_wq, &ctx->lhbm_off_work,
+			   msecs_to_jiffies(ctx->lhbm_timeout_ms));
+	dev_dbg(dev, "local HBM on\n");
+
+	return count;
+}
+static DEVICE_ATTR_RW(local_hbm_mode);
+
+static ssize_t local_hbm_max_timeout_show(struct device *dev,
+					  struct device_attribute *attr,
+					  char *buf)
+{
+	struct s6e3fc3 *ctx = bl_get_data(to_backlight_device(dev));
+
+	return sysfs_emit(buf, "%u\n", ctx->lhbm_timeout_ms);
+}
+
+static ssize_t local_hbm_max_timeout_store(struct device *dev,
+					   struct device_attribute *attr,
+					   const char *buf, size_t count)
+{
+	struct s6e3fc3 *ctx = bl_get_data(to_backlight_device(dev));
+	unsigned int ms;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &ms);
+	if (ret)
+		return ret;
+	if (!ms || ms > S6E3FC3_LHBM_TIMEOUT_MS)
+		return -EINVAL;
+
+	guard(mutex)(&ctx->lock);
+	ctx->lhbm_timeout_ms = ms;
+
+	return count;
+}
+static DEVICE_ATTR_RW(local_hbm_max_timeout);
+
+static struct attribute *s6e3fc3_bl_attrs[] = {
+	&dev_attr_local_hbm_mode.attr,
+	&dev_attr_local_hbm_max_timeout.attr,
+	NULL,
+};
+
+static const struct attribute_group s6e3fc3_bl_attr_group = {
+	.attrs = s6e3fc3_bl_attrs,
+};
+
 static int s6e3fc3_prepare(struct drm_panel *panel)
 {
 	struct s6e3fc3 *ctx = to_s6e3fc3(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	int ret;
+
+	guard(mutex)(&ctx->lock);
 
 	ret = s6e3fc3_enable_supplies(ctx);
 	if (ret < 0)
@@ -331,6 +524,9 @@ static int s6e3fc3_prepare(struct drm_panel *panel)
 	if (dsi_ctx.accum_err) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 		s6e3fc3_disable_supplies(ctx);
+	} else {
+		ctx->prepared = true;
+		ctx->lhbm = false;
 	}
 
 	return dsi_ctx.accum_err;
@@ -340,6 +536,8 @@ static int s6e3fc3_enable(struct drm_panel *panel)
 {
 	struct s6e3fc3 *ctx = to_s6e3fc3(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	guard(mutex)(&ctx->lock);
 
 	s6e3fc3_set_display_on(ctx, &dsi_ctx);
 	if (!dsi_ctx.accum_err)
@@ -353,6 +551,9 @@ static int s6e3fc3_disable(struct drm_panel *panel)
 	struct s6e3fc3 *ctx = to_s6e3fc3(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	guard(mutex)(&ctx->lock);
+
+	s6e3fc3_lhbm_stop(ctx);
 	s6e3fc3_set_display_off(ctx, &dsi_ctx);
 	if (!dsi_ctx.accum_err)
 		ctx->display_off = true;
@@ -365,6 +566,10 @@ static int s6e3fc3_unprepare(struct drm_panel *panel)
 	struct s6e3fc3 *ctx = to_s6e3fc3(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	guard(mutex)(&ctx->lock);
+
+	s6e3fc3_lhbm_stop(ctx);
+
 	/* the vendor off set: display off, then sleep in and 120 ms */
 	if (ctx->desc->wrap_lvl0_on_off)
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9f, 0xa5, 0xa5);
@@ -375,6 +580,7 @@ static int s6e3fc3_unprepare(struct drm_panel *panel)
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	s6e3fc3_disable_supplies(ctx);
+	ctx->prepared = false;
 
 	return 0;
 }
@@ -473,7 +679,10 @@ static int s6e3fc3_bl_update_status(struct backlight_device *bl)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	u16 brightness = backlight_get_brightness(bl);
 
+	guard(mutex)(&ctx->lock);
+
 	if (backlight_is_blank(bl)) {
+		s6e3fc3_lhbm_stop(ctx);
 		if (!ctx->display_off) {
 			s6e3fc3_set_display_off(ctx, &dsi_ctx);
 			if (!dsi_ctx.accum_err)
@@ -482,12 +691,19 @@ static int s6e3fc3_bl_update_status(struct backlight_device *bl)
 		return dsi_ctx.accum_err;
 	}
 
+	if (!brightness)
+		s6e3fc3_lhbm_stop(ctx);
+
 	if (ctx->display_off) {
 		s6e3fc3_set_display_on(ctx, &dsi_ctx);
 		if (dsi_ctx.accum_err)
 			return dsi_ctx.accum_err;
 		ctx->display_off = false;
 	}
+
+	/* Don't clobber HBM peak DBV while optical illumination is active */
+	if (ctx->lhbm)
+		return 0;
 
 	/* DBV, most significant byte first */
 	return mipi_dsi_dcs_set_display_brightness_large(ctx->dsi,
@@ -524,6 +740,10 @@ static int s6e3fc3_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx);
 
 	ctx->desc = desc;
+	ctx->lhbm_timeout_ms = S6E3FC3_LHBM_TIMEOUT_MS;
+	ret = devm_mutex_init(dev, &ctx->lock);
+	if (ret)
+		return ret;
 
 	ret = devm_regulator_bulk_get_const(dev, ARRAY_SIZE(s6e3fc3_supplies),
 					    s6e3fc3_supplies, &ctx->supplies);
@@ -566,6 +786,7 @@ static int s6e3fc3_probe(struct mipi_dsi_device *dsi)
 		if (ret < 0)
 			return dev_err_probe(dev, ret, "failed to enable regulators\n");
 		ret = gpiod_direction_output(ctx->reset_gpio, 0);
+		ctx->prepared = true;
 	} else {
 		ret = gpiod_direction_output(ctx->reset_gpio, 1);
 	}
@@ -598,6 +819,19 @@ static int s6e3fc3_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(bl),
 				     "failed to register backlight\n");
 	ctx->panel.backlight = bl;
+	ctx->bl = bl;
+
+	if (desc->has_r8q_hbm) {
+		ret = devm_delayed_work_autocancel(dev, &ctx->lhbm_off_work,
+						   s6e3fc3_lhbm_off_work);
+		if (ret)
+			return ret;
+
+		ret = devm_device_add_group(&bl->dev, &s6e3fc3_bl_attr_group);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to add HBM sysfs group\n");
+	}
 
 	drm_panel_add(&ctx->panel);
 
@@ -648,6 +882,7 @@ static const struct s6e3fc3_desc s6e3fc3_r8q_desc = {
 	.wrap_lvl0_on_off = true,
 	.has_te2 = false,
 	.has_c2_9d = false,
+	.has_r8q_hbm = true,
 	.init = s6e3fc3_r8q_init,
 };
 
