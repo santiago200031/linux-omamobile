@@ -239,6 +239,15 @@ config GOODIX_FP
 	  /dev/goodix_fp device and netlink interrupt events that the vendor
 	  fingerprint HAL uses.
 
+config GOODIX_GW9558
+	tristate "Goodix GW9558 optical fingerprint sensor (Samsung/QSEE AP side)"
+	depends on OF && GPIOLIB
+	help
+	  Power and reset GPIO management for Goodix GW9558 optical under-display
+	  fingerprint sensors whose SPI bus is owned by Qualcomm QSEE (as on the
+	  Samsung Galaxy S20 FE / r8q). Provides /dev/goodix_fp ioctls and
+	  /sys/class/fingerprint/fingerprint attributes.
+
 	  To compile this driver as a module, choose M here: the module will be
 	  called goodix-fp.
 
