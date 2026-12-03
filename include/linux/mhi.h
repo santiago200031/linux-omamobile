@@ -379,6 +379,8 @@ struct mhi_controller_config {
  * @fbc_download: MHI host needs to do complete image transfer (optional)
  * @wake_set: Device wakeup set flag
  * @no_m3: Device doesn't support M3 state
+ * @no_m2: Keep device wake asserted so device stays out of M1/M2 states
+ * @sbl_quirks: Enable embedded flashless modem SBL/AMSS quirks
  * @irq_flags: irq flags passed to request_irq (optional)
  * @mru: the default MRU for the MHI device
  *
@@ -406,8 +408,10 @@ struct mhi_controller {
 	size_t sbl_size;
 	size_t seg_len;
 	size_t reg_len;
+	size_t sfr_len;
 	struct image_info *fbc_image;
 	struct image_info *rddm_image;
+	struct mhi_sfr_info *mhi_sfr;
 	struct mhi_chan *mhi_chan;
 	struct list_head lpm_chans;
 	int *irq;
@@ -465,6 +469,8 @@ struct mhi_controller {
 	bool fbc_download;
 	bool wake_set;
 	bool no_m3;
+	bool no_m2;
+	bool sbl_quirks;
 	unsigned long irq_flags;
 	u32 mru;
 };
