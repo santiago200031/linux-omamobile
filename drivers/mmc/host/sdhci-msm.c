@@ -2599,7 +2599,15 @@ static inline void sdhci_msm_get_of_property(struct platform_device *pdev,
 
 	of_property_read_u32(node, "qcom,dll-config", &msm_host->dll_config);
 
-	if (of_device_is_compatible(node, "qcom,msm8916-sdhci"))
+	/*
+	 * On Samsung Galaxy S20 FE (samsung,r8q, 6 GiB RAM), stock sdhc_2
+	 * omits iommus so 64-bit ADMA descriptors land above 4 GiB and fail
+	 * with ADMA Err 0x1. Gate 32-bit DMA on samsung,r8q so SM8250 boards
+	 * with an active SMMU (such as RB5) stay unchanged.
+	 */
+	if (of_device_is_compatible(node, "qcom,msm8916-sdhci") ||
+	    (of_device_is_compatible(node, "qcom,sm8250-sdhci") &&
+	     of_machine_is_compatible("samsung,r8q")))
 		host->quirks2 |= SDHCI_QUIRK2_BROKEN_64_BIT_DMA;
 }
 
