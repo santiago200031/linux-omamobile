@@ -115,6 +115,18 @@ config EXTCON_MAX77693
 	  Maxim MAX77693 PMIC. The MAX77693 MUIC is a USB port accessory
 	  detector and switch.
 
+config EXTCON_MAX77705
+	tristate "Maxim MAX77705 integrated MUIC/USBC EXTCON Support"
+	depends on MFD_MAX77705
+	select REGMAP_I2C
+	help
+	  If you say yes here you get support for the integrated MUIC/USBC
+	  block of the Maxim MAX77705 PMIC. The MAX77705's internal USBC
+	  block (I2C companion at 0x25) handles CC detection, BC 1.2
+	  charger detection, and cable type identification. This driver
+	  exposes extcon notifications for USB, USB_HOST, charger types,
+	  and jig detection.
+
 config EXTCON_MAX77843
 	tristate "Maxim MAX77843 EXTCON Support"
 	depends on MFD_MAX77843

@@ -20868,6 +20868,12 @@ S:	Maintained
 F:	Documentation/hwmon/max77705.rst
 F:	drivers/hwmon/max77705-hwmon.c
 
+MAX77705 MUIC/USBC EXTCON DRIVER
+M:	Santiago Villavicencio <villavicencioandrs@gmail.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/extcon/maxim,max77705-muic.yaml
+F:	drivers/extcon/extcon-max77705.c
+
 PCA9532 LED DRIVER
 M:	Riku Voipio <riku.voipio@iki.fi>
 S:	Maintained
