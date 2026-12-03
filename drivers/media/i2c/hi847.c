@@ -4,9 +4,11 @@
 #include <linux/acpi.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 
 #include <media/v4l2-ctrls.h>
@@ -23,6 +25,8 @@
 #define HI847_MCLK			19200000
 #define HI847_DATA_LANES		4
 #define HI847_RGB_DEPTH			10
+#define HI847_NATIVE_WIDTH		3264U
+#define HI847_NATIVE_HEIGHT		2448U
 
 #define HI847_REG_CHIP_ID		0x0716
 #define HI847_CHIP_ID			0x0847
@@ -2140,13 +2144,21 @@ static const struct hi847_link_freq_config link_freq_configs[] = {
 	}
 };
 
+/*
+ * Register 0x0206 (0x033C = 828) counts 72 MHz internal SCLKs (11.50 us/line).
+ * Express llp at each mode's MIPI pixel rate (828 * pixel_rate / 72 MHz) so
+ * HBLANK stays non-negative and libcamera's line duration matches 30/60 fps.
+ */
+#define HI847_LLP_PIXEL_CLK_400M	3680
+#define HI847_LLP_PIXEL_CLK_200M	1840
+
 static const struct hi847_mode supported_modes[] = {
 	{
 		.width = 3264,
 		.height = 2448,
 		.fll_def = HI847_FLL_30FPS,
 		.fll_min = HI847_FLL_30FPS_MIN,
-		.llp = 0x033C,
+		.llp = HI847_LLP_PIXEL_CLK_400M,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_3264x2448_regs),
 			.regs = mode_3264x2448_regs,
@@ -2158,7 +2170,7 @@ static const struct hi847_mode supported_modes[] = {
 		.height = 1224,
 		.fll_def = HI847_FLL_60FPS,
 		.fll_min = HI847_FLL_60FPS_MIN,
-		.llp = 0x033C,
+		.llp = HI847_LLP_PIXEL_CLK_200M,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1632x1224_regs),
 			.regs = mode_1632x1224_regs,
@@ -2167,9 +2179,14 @@ static const struct hi847_mode supported_modes[] = {
 	}
 };
 
+static const char * const hi847_supply_names[] = { "vddio", "vdda", "vddd" };
+
 struct hi847 {
 	struct device *dev;
 	struct clk *clk;
+	struct gpio_desc *reset;
+	struct regulator_bulk_data supplies[ARRAY_SIZE(hi847_supply_names)];
+	u32 link_freq_bitmap;
 
 	struct v4l2_subdev sd;
 	struct media_pad pad;
@@ -2198,6 +2215,23 @@ static u64 to_pixel_rate(u32 f_index)
 	do_div(pixel_rate, HI847_RGB_DEPTH);
 
 	return pixel_rate;
+}
+
+static bool hi847_mode_supported(struct hi847 *hi847,
+				 const struct hi847_mode *mode)
+{
+	return !!(hi847->link_freq_bitmap & BIT(mode->link_freq_index));
+}
+
+static const struct hi847_mode *hi847_default_mode(struct hi847 *hi847)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(supported_modes); i++)
+		if (hi847_mode_supported(hi847, &supported_modes[i]))
+			return &supported_modes[i];
+
+	return &supported_modes[0];
 }
 
 static int hi847_read_reg(struct hi847 *hi847, u16 reg, u16 len, u32 *val)
@@ -2480,12 +2514,17 @@ static const struct v4l2_ctrl_ops hi847_ctrl_ops = {
 
 static int hi847_init_controls(struct hi847 *hi847)
 {
+	struct v4l2_fwnode_device_properties props;
 	struct v4l2_ctrl_handler *ctrl_hdlr;
 	s64 exposure_max, h_blank;
 	int ret;
 
+	ret = v4l2_fwnode_device_parse(hi847->dev, &props);
+	if (ret)
+		return ret;
+
 	ctrl_hdlr = &hi847->ctrl_handler;
-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 8);
+	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 12);
 	if (ret)
 		return ret;
 
@@ -2540,6 +2579,11 @@ static int hi847_init_controls(struct hi847 *hi847)
 					 V4L2_CID_HFLIP, 0, 1, 1, 0);
 	hi847->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &hi847_ctrl_ops,
 					 V4L2_CID_VFLIP, 0, 1, 1, 0);
+
+	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &hi847_ctrl_ops,
+					      &props);
+	if (ret)
+		return ret;
 
 	if (ctrl_hdlr->error)
 		return ctrl_hdlr->error;
@@ -2643,13 +2687,28 @@ static int hi847_set_format(struct v4l2_subdev *sd,
 			    struct v4l2_subdev_format *fmt)
 {
 	struct hi847 *hi847 = to_hi847(sd);
-	const struct hi847_mode *mode;
+	const struct hi847_mode *mode = NULL;
 	s32 vblank_def, h_blank;
+	unsigned int i;
+	s64 best_dist = -1;
 
-	mode = v4l2_find_nearest_size(supported_modes,
-				      ARRAY_SIZE(supported_modes), width,
-				      height, fmt->format.width,
-				      fmt->format.height);
+	for (i = 0; i < ARRAY_SIZE(supported_modes); i++) {
+		const struct hi847_mode *m = &supported_modes[i];
+		s64 dist;
+
+		if (!hi847_mode_supported(hi847, m))
+			continue;
+
+		dist = abs((s32)m->width - (s32)fmt->format.width) +
+		       abs((s32)m->height - (s32)fmt->format.height);
+		if (best_dist < 0 || dist < best_dist) {
+			best_dist = dist;
+			mode = m;
+		}
+	}
+
+	if (!mode)
+		return -EINVAL;
 
 	mutex_lock(&hi847->mutex);
 	hi847_assign_pad_format(mode, &fmt->format);
@@ -2711,19 +2770,49 @@ static int hi847_enum_mbus_code(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static int hi847_get_selection(struct v4l2_subdev *sd,
+			       struct v4l2_subdev_state *sd_state,
+			       struct v4l2_subdev_selection *sel)
+{
+	switch (sel->target) {
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP:
+		sel->r.top = 0;
+		sel->r.left = 0;
+		sel->r.width = HI847_NATIVE_WIDTH;
+		sel->r.height = HI847_NATIVE_HEIGHT;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static int hi847_enum_frame_size(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *sd_state,
 				 struct v4l2_subdev_frame_size_enum *fse)
 {
-	if (fse->index >= ARRAY_SIZE(supported_modes))
-		return -EINVAL;
+	struct hi847 *hi847 = to_hi847(sd);
+	unsigned int i, count = 0;
 
 	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
 		return -EINVAL;
 
-	fse->min_width = supported_modes[fse->index].width;
+	for (i = 0; i < ARRAY_SIZE(supported_modes); i++) {
+		if (!hi847_mode_supported(hi847, &supported_modes[i]))
+			continue;
+		if (count == fse->index)
+			break;
+		count++;
+	}
+
+	if (i == ARRAY_SIZE(supported_modes))
+		return -EINVAL;
+
+	fse->min_width = supported_modes[i].width;
 	fse->max_width = fse->min_width;
-	fse->min_height = supported_modes[fse->index].height;
+	fse->min_height = supported_modes[i].height;
 	fse->max_height = fse->min_height;
 
 	return 0;
@@ -2734,7 +2823,7 @@ static int hi847_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	struct hi847 *hi847 = to_hi847(sd);
 
 	mutex_lock(&hi847->mutex);
-	hi847_assign_pad_format(&supported_modes[0],
+	hi847_assign_pad_format(hi847_default_mode(hi847),
 				v4l2_subdev_state_get_format(fh->state, 0));
 	mutex_unlock(&hi847->mutex);
 
@@ -2748,6 +2837,7 @@ static const struct v4l2_subdev_video_ops hi847_video_ops = {
 static const struct v4l2_subdev_pad_ops hi847_pad_ops = {
 	.set_fmt = hi847_set_format,
 	.get_fmt = hi847_get_format,
+	.get_selection = hi847_get_selection,
 	.enum_mbus_code = hi847_enum_mbus_code,
 	.enum_frame_size = hi847_enum_frame_size,
 };
@@ -2784,8 +2874,9 @@ static int hi847_identify_module(struct hi847 *hi847)
 	return 0;
 }
 
-static int hi847_check_hwcfg(struct device *dev)
+static int hi847_check_hwcfg(struct hi847 *hi847)
 {
+	struct device *dev = hi847->dev;
 	struct fwnode_handle *ep;
 	struct fwnode_handle *fwnode = dev_fwnode(dev);
 	struct v4l2_fwnode_endpoint bus_cfg = {
@@ -2819,19 +2910,32 @@ static int hi847_check_hwcfg(struct device *dev)
 		goto check_hwcfg_error;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(link_freq_menu_items); i++) {
-		for (j = 0; j < bus_cfg.nr_of_link_frequencies; j++) {
+	/*
+	 * Every link frequency the board describes must be one the sensor
+	 * supports. A board that runs only the 400 MHz rate lists only that
+	 * one; requiring the whole menu in the device tree, as this driver
+	 * used to, rejected such a board even though 400 MHz is supported.
+	 */
+	for (j = 0; j < bus_cfg.nr_of_link_frequencies; j++) {
+		for (i = 0; i < ARRAY_SIZE(link_freq_menu_items); i++) {
 			if (link_freq_menu_items[i] ==
 				bus_cfg.link_frequencies[j])
 				break;
 		}
 
-		if (j == bus_cfg.nr_of_link_frequencies) {
-			dev_err(dev, "no link frequency %lld supported",
-				link_freq_menu_items[i]);
+		if (i == ARRAY_SIZE(link_freq_menu_items)) {
+			dev_err(dev, "link frequency %lld is not supported",
+				bus_cfg.link_frequencies[j]);
 			ret = -EINVAL;
 			goto check_hwcfg_error;
 		}
+
+		hi847->link_freq_bitmap |= BIT(i);
+	}
+
+	if (!hi847->link_freq_bitmap) {
+		ret = -EINVAL;
+		goto check_hwcfg_error;
 	}
 
 check_hwcfg_error:
@@ -2839,6 +2943,69 @@ check_hwcfg_error:
 
 	return ret;
 }
+
+static int hi847_power_on(struct hi847 *hi847)
+{
+	int ret;
+
+	if (!hi847->dev->of_node)
+		return 0;
+
+	ret = regulator_bulk_enable(ARRAY_SIZE(hi847->supplies), hi847->supplies);
+	if (ret)
+		return ret;
+
+	usleep_range(1000, 2000);
+
+	ret = clk_prepare_enable(hi847->clk);
+	if (ret)
+		goto error_regulator_disable;
+
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(hi847->reset, 0);
+	usleep_range(1000, 2000);
+
+	return 0;
+
+error_regulator_disable:
+	gpiod_set_value_cansleep(hi847->reset, 1);
+	clk_disable_unprepare(hi847->clk);
+	regulator_bulk_disable(ARRAY_SIZE(hi847->supplies), hi847->supplies);
+
+	return ret;
+}
+
+static int hi847_power_off(struct hi847 *hi847)
+{
+	if (!hi847->dev->of_node)
+		return 0;
+
+	gpiod_set_value_cansleep(hi847->reset, 1);
+	clk_disable_unprepare(hi847->clk);
+	regulator_bulk_disable(ARRAY_SIZE(hi847->supplies), hi847->supplies);
+
+	return 0;
+}
+
+static int __maybe_unused hi847_runtime_suspend(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+
+	return hi847_power_off(to_hi847(sd));
+}
+
+static int __maybe_unused hi847_runtime_resume(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+
+	return hi847_power_on(to_hi847(sd));
+}
+
+static const struct dev_pm_ops hi847_pm_ops = {
+	SET_RUNTIME_PM_OPS(hi847_runtime_suspend, hi847_runtime_resume, NULL)
+};
 
 static void hi847_remove(struct i2c_client *client)
 {
@@ -2848,7 +3015,14 @@ static void hi847_remove(struct i2c_client *client)
 	v4l2_async_unregister_subdev(sd);
 	media_entity_cleanup(&sd->entity);
 	v4l2_ctrl_handler_free(sd->ctrl_handler);
+
 	pm_runtime_disable(hi847->dev);
+	if (hi847->dev->of_node) {
+		if (!pm_runtime_status_suspended(hi847->dev))
+			hi847_runtime_suspend(hi847->dev);
+		pm_runtime_set_suspended(hi847->dev);
+	}
+
 	mutex_destroy(&hi847->mutex);
 }
 
@@ -2875,7 +3049,27 @@ static int hi847_probe(struct i2c_client *client)
 				     "external clock %lu is not supported\n",
 				     freq);
 
-	ret = hi847_check_hwcfg(hi847->dev);
+	if (hi847->dev->of_node) {
+		unsigned int i;
+
+		for (i = 0; i < ARRAY_SIZE(hi847_supply_names); i++)
+			hi847->supplies[i].supply = hi847_supply_names[i];
+
+		ret = devm_regulator_bulk_get(hi847->dev,
+					      ARRAY_SIZE(hi847->supplies),
+					      hi847->supplies);
+		if (ret)
+			return dev_err_probe(hi847->dev, ret,
+					     "failed to get supplies\n");
+
+		hi847->reset = devm_gpiod_get_optional(hi847->dev, "reset",
+						       GPIOD_OUT_HIGH);
+		if (IS_ERR(hi847->reset))
+			return dev_err_probe(hi847->dev, PTR_ERR(hi847->reset),
+					     "failed to get reset gpio\n");
+	}
+
+	ret = hi847_check_hwcfg(hi847);
 	if (ret) {
 		dev_err(hi847->dev, "failed to get HW configuration: %d",
 			ret);
@@ -2883,14 +3077,33 @@ static int hi847_probe(struct i2c_client *client)
 	}
 
 	v4l2_i2c_subdev_init(&hi847->sd, client, &hi847_subdev_ops);
+
+	if (hi847->dev->of_node) {
+		/*
+		 * The camera clock controller gates the sensor's MCLK behind the
+		 * TITAN_TOP power domain: with the domain off, the MCLK branch stays
+		 * in halt ("cam_cc_mclkN_clk status stuck at 'off'"). Runtime PM
+		 * turns the domain on before hi847_power_on() enables the clock, and
+		 * off again when the sensor is idle.
+		 */
+		pm_runtime_enable(hi847->dev);
+		ret = pm_runtime_resume_and_get(hi847->dev);
+		if (ret) {
+			dev_err(hi847->dev, "failed to power on: %d", ret);
+			goto probe_error_pm_disable;
+		}
+	}
+
 	ret = hi847_identify_module(hi847);
 	if (ret) {
 		dev_err(hi847->dev, "failed to find sensor: %d", ret);
+		if (hi847->dev->of_node)
+			goto probe_error_pm_put;
 		return ret;
 	}
 
 	mutex_init(&hi847->mutex);
-	hi847->cur_mode = &supported_modes[0];
+	hi847->cur_mode = hi847_default_mode(hi847);
 	ret = hi847_init_controls(hi847);
 	if (ret) {
 		dev_err(hi847->dev, "failed to init controls: %d", ret);
@@ -2915,9 +3128,13 @@ static int hi847_probe(struct i2c_client *client)
 		goto probe_error_media_entity_cleanup;
 	}
 
-	pm_runtime_set_active(hi847->dev);
-	pm_runtime_enable(hi847->dev);
-	pm_runtime_idle(hi847->dev);
+	if (hi847->dev->of_node) {
+		pm_runtime_put(hi847->dev);
+	} else {
+		pm_runtime_set_active(hi847->dev);
+		pm_runtime_enable(hi847->dev);
+		pm_runtime_idle(hi847->dev);
+	}
 
 	return 0;
 
@@ -2927,6 +3144,14 @@ probe_error_media_entity_cleanup:
 probe_error_v4l2_ctrl_handler_free:
 	v4l2_ctrl_handler_free(hi847->sd.ctrl_handler);
 	mutex_destroy(&hi847->mutex);
+
+probe_error_pm_put:
+	if (hi847->dev->of_node)
+		pm_runtime_put_sync(hi847->dev);
+
+probe_error_pm_disable:
+	if (hi847->dev->of_node)
+		pm_runtime_disable(hi847->dev);
 
 	return ret;
 }
@@ -2940,10 +3165,18 @@ static const struct acpi_device_id hi847_acpi_ids[] = {
 MODULE_DEVICE_TABLE(acpi, hi847_acpi_ids);
 #endif
 
+static const struct of_device_id hi847_of_match[] = {
+	{ .compatible = "hynix,hi847" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, hi847_of_match);
+
 static struct i2c_driver hi847_i2c_driver = {
 	.driver = {
 		.name = "hi847",
+		.pm = &hi847_pm_ops,
 		.acpi_match_table = ACPI_PTR(hi847_acpi_ids),
+		.of_match_table = hi847_of_match,
 	},
 	.probe = hi847_probe,
 	.remove = hi847_remove,
