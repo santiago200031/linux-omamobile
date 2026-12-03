@@ -113,6 +113,9 @@ properties:
     required:
       - compatible
 
+  muic:
+    $ref: /schemas/extcon/maxim,max77705-muic.yaml#
+
 required:
   - compatible
 
