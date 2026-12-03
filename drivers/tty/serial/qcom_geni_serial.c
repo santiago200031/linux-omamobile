@@ -286,7 +286,7 @@ static struct qcom_geni_serial_port *get_port_from_line(int line, bool console, 
 
 		port = &qcom_geni_console_port;
 	} else {
-		int max_alias_num = of_alias_get_highest_id("serial");
+		int max_alias_num = max(of_alias_get_highest_id("serial"), -1);
 
 		if (line < 0 || line >= nr_ports)
 			line = ida_alloc_range(&port_ida, max_alias_num + 1,
