@@ -8,12 +8,14 @@
  */
 
 #include <linux/devm-helpers.h>
+#include <linux/extcon.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/mfd/max77693-common.h>
 #include <linux/mfd/max77705-private.h>
 #include <linux/power/max77705_charger.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
@@ -46,6 +48,9 @@ static irqreturn_t max77705_aicl_irq(int irq, void *irq_drv_data)
 	unsigned int regval, irq_status;
 	int err;
 
+	if (READ_ONCE(chg->otg_enabled))
+		return IRQ_HANDLED;
+
 	err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &irq_status);
 	if (err < 0)
 		return IRQ_HANDLED;
@@ -53,9 +58,12 @@ static irqreturn_t max77705_aicl_irq(int irq, void *irq_drv_data)
 	// irq is fiered at the end of current decrease sequence too
 	// early check AICL_I bit to guard against that excess irq call
 	while (!(irq_status & BIT(MAX77705_AICL_I))) {
+		if (READ_ONCE(chg->otg_enabled))
+			break;
+
 		err = regmap_field_read(chg->rfield[MAX77705_CHG_CHGIN_LIM], &regval);
-		if (err < 0)
-			return IRQ_HANDLED;
+		if (err < 0 || !regval)
+			break;
 
 		regval--;
 
@@ -116,7 +124,18 @@ static int max77705_charger_enable(struct max77705_charger_data *chg)
 static void max77705_charger_disable(void *data)
 {
 	struct max77705_charger_data *chg = data;
+	unsigned int dummy;
 	int rv;
+
+	if (READ_ONCE(chg->otg_enabled)) {
+		regmap_field_write(chg->rfield[MAX77705_MODE],
+				   MAX77705_CHG_MASK | MAX77705_BUCK_MASK);
+		msleep(50);
+		regmap_read(chg->regmap, MAX77705_CHG_REG_INT, &dummy);
+		WRITE_ONCE(chg->otg_enabled, false);
+		regmap_write(chg->regmap, MAX77705_CHG_REG_INT_MASK,
+			     chg->otg_saved_int_mask);
+	}
 
 	rv = regmap_field_write(chg->rfield[MAX77705_CHG_EN], MAX77705_CHG_DISABLE);
 	if (rv)
@@ -486,6 +505,89 @@ static void max77705_chgin_isr_work(struct work_struct *work)
 	power_supply_changed(chg->psy_chg);
 }
 
+static void max77705_otg_work(struct work_struct *work)
+{
+	struct max77705_charger_data *chg =
+		container_of(work, struct max77705_charger_data, otg_work);
+	int host, err;
+
+	if (!chg->edev)
+		return;
+
+	host = extcon_get_state(chg->edev, EXTCON_USB_HOST);
+	if (host < 0)
+		return;
+
+	if (host && !READ_ONCE(chg->otg_enabled)) {
+		int online = 0;
+		unsigned int otg_mask = BIT(MAX77705_CHG_I) |
+					BIT(MAX77705_CHGIN_I) |
+					BIT(MAX77705_AICL_I);
+
+		/* Never drive 5V OTG boost against an externally powered VBUS */
+		if (!max77705_get_online(chg->regmap, &online) && online)
+			return;
+
+		/*
+		 * Mask CHG_I, CHGIN_I and AICL_I while boosting 5V onto VBUS
+		 * so back-fed voltage does not trigger false charger/AICL IRQs
+		 * on the shared PMIC interrupt thread.
+		 */
+		err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_MASK,
+				  &chg->otg_saved_int_mask);
+		if (!err)
+			regmap_update_bits(chg->regmap,
+					   MAX77705_CHG_REG_INT_MASK,
+					   otg_mask, otg_mask);
+
+		WRITE_ONCE(chg->otg_enabled, true);
+
+		/*
+		 * Transition CHG+BUCK (0x05) -> CHG+BUCK+BOOST+OTG (0x0F),
+		 * keeping BUCK_EN set so VSYS never drops during the switch.
+		 */
+		err = regmap_field_write(chg->rfield[MAX77705_MODE],
+					 MAX77705_OTG_CTRL |
+					 MAX77705_BUCK_MASK |
+					 MAX77705_CHG_MASK);
+		if (err) {
+			WRITE_ONCE(chg->otg_enabled, false);
+			regmap_write(chg->regmap, MAX77705_CHG_REG_INT_MASK,
+				     chg->otg_saved_int_mask);
+			dev_err(chg->dev, "failed to enable OTG boost: %d\n", err);
+			return;
+		}
+		dev_info(chg->dev, "OTG 5V VBUS boost enabled\n");
+	} else if (!host && READ_ONCE(chg->otg_enabled)) {
+		unsigned int dummy;
+
+		err = regmap_field_write(chg->rfield[MAX77705_MODE],
+					 MAX77705_CHG_MASK |
+					 MAX77705_BUCK_MASK);
+		if (err) {
+			dev_err(chg->dev, "failed to disable OTG boost: %d\n", err);
+			return;
+		}
+		msleep(50);
+		regmap_read(chg->regmap, MAX77705_CHG_REG_INT, &dummy);
+		WRITE_ONCE(chg->otg_enabled, false);
+		regmap_write(chg->regmap, MAX77705_CHG_REG_INT_MASK,
+			     chg->otg_saved_int_mask);
+		dev_info(chg->dev, "OTG 5V VBUS boost disabled\n");
+	}
+	power_supply_changed(chg->psy_chg);
+}
+
+static int max77705_extcon_notifier(struct notifier_block *nb,
+				    unsigned long event, void *ptr)
+{
+	struct max77705_charger_data *chg =
+		container_of(nb, struct max77705_charger_data, extcon_nb);
+
+	queue_work(chg->wqueue, &chg->otg_work);
+	return NOTIFY_DONE;
+}
+
 static int max77705_charger_initialize(struct max77705_charger_data *chg)
 {
 	struct power_supply_battery_info *info;
@@ -676,7 +778,38 @@ static int max77705_charger_probe(struct i2c_client *i2c)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to enable charge\n");
 
-	return devm_add_action_or_reset(dev, max77705_charger_disable, chg);
+	ret = devm_add_action_or_reset(dev, max77705_charger_disable, chg);
+	if (ret)
+		return ret;
+
+	if (of_property_present(dev->of_node, "extcon")) {
+		struct device_node *np __free(device_node) =
+			of_parse_phandle(dev->of_node, "extcon", 0);
+
+		if (np && of_device_is_available(np)) {
+			chg->edev = extcon_get_edev_by_phandle(dev, 0);
+			if (IS_ERR(chg->edev))
+				return dev_err_probe(dev, PTR_ERR(chg->edev),
+						     "failed to get extcon device\n");
+
+			ret = devm_work_autocancel(dev, &chg->otg_work,
+						   max77705_otg_work);
+			if (ret)
+				return ret;
+
+			chg->extcon_nb.notifier_call = max77705_extcon_notifier;
+			ret = devm_extcon_register_notifier(dev, chg->edev,
+							    EXTCON_USB_HOST,
+							    &chg->extcon_nb);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "failed to register extcon notifier\n");
+
+			queue_work(chg->wqueue, &chg->otg_work);
+		}
+	}
+
+	return 0;
 }
 
 static const struct of_device_id max77705_charger_of_match[] = {
@@ -685,12 +818,40 @@ static const struct of_device_id max77705_charger_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, max77705_charger_of_match);
 
+static void max77705_charger_shutdown(struct i2c_client *i2c)
+{
+	struct max77705_charger_data *chg = i2c_get_clientdata(i2c);
+	unsigned int dummy;
+
+	if (!chg)
+		return;
+
+	if (chg->edev) {
+		devm_extcon_unregister_notifier(&i2c->dev, chg->edev,
+						EXTCON_USB_HOST,
+						&chg->extcon_nb);
+		cancel_work_sync(&chg->otg_work);
+	}
+
+	if (!READ_ONCE(chg->otg_enabled))
+		return;
+
+	regmap_field_write(chg->rfield[MAX77705_MODE],
+			   MAX77705_CHG_MASK | MAX77705_BUCK_MASK);
+	msleep(50);
+	regmap_read(chg->regmap, MAX77705_CHG_REG_INT, &dummy);
+	WRITE_ONCE(chg->otg_enabled, false);
+	regmap_write(chg->regmap, MAX77705_CHG_REG_INT_MASK,
+		     chg->otg_saved_int_mask);
+}
+
 static struct i2c_driver max77705_charger_driver = {
 	.driver = {
 		.name = "max77705-charger",
 		.of_match_table = max77705_charger_of_match,
 	},
 	.probe = max77705_charger_probe,
+	.shutdown = max77705_charger_shutdown,
 };
 module_i2c_driver(max77705_charger_driver);
 

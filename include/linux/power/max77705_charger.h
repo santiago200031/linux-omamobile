@@ -180,6 +180,8 @@ static const struct reg_field max77705_reg_field[MAX77705_N_REGMAP_FIELDS] = {
 	[MAX77705_VCHGIN]		= REG_FIELD(MAX77705_CHG_REG_CNFG_12,   3, 4),
 };
 
+struct extcon_dev;
+
 struct max77705_charger_data {
 	struct device			*dev;
 	struct regmap		*regmap;
@@ -187,6 +189,11 @@ struct max77705_charger_data {
 	struct power_supply_battery_info *bat_info;
 	struct workqueue_struct *wqueue;
 	struct work_struct	chgin_work;
+	struct work_struct	otg_work;
+	struct extcon_dev	*edev;
+	struct notifier_block	extcon_nb;
+	bool			otg_enabled;
+	unsigned int		otg_saved_int_mask;
 	struct power_supply	*psy_chg;
 };
 
