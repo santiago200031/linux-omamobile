@@ -350,6 +350,10 @@ static const struct {
 		.name = "MIPC",
 		.devsuf = "mipc",
 	},
+	[WWAN_PORT_SAHARA] = {
+		.name = "SAHARA",
+		.devsuf = "sahara",
+	},
 	/* WWAN_PORT_NMEA is exported via the GNSS subsystem */
 };
 
