@@ -272,6 +272,12 @@ struct msm_gpu {
 
 	struct thermal_cooling_device *cooling;
 
+	/*
+	 * The adreno SMMU device that backs this gpu's vm, or NULL when
+	 * there is no adreno_smmu private interface.
+	 */
+	struct device *smmu_dev;
+
 	const struct msm_perfcntr_group *perfcntr_groups;
 	unsigned num_perfcntr_groups;
 

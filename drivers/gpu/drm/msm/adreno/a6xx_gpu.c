@@ -1566,6 +1566,50 @@ static void a6xx_dump(struct msm_gpu *gpu)
 	adreno_dump(gpu);
 }
 
+static const char *a6xx_rpm_status(struct device *dev)
+{
+	if (!dev)
+		return "(none)";
+
+	switch (dev->power.runtime_status) {
+	case RPM_ACTIVE:
+		return "active";
+	case RPM_RESUMING:
+		return "resuming";
+	case RPM_SUSPENDED:
+		return "suspended";
+	case RPM_SUSPENDING:
+		return "suspending";
+	default:
+		return "invalid";
+	}
+}
+
+static bool a6xx_rpm_pinned(struct device *dev)
+{
+	return dev && !dev->power.runtime_auto;
+}
+
+static void a6xx_dump_cx_holders(struct msm_gpu *gpu, struct a6xx_gmu *gmu)
+{
+	struct device *smmu = gpu->smmu_dev;
+
+	dev_err(&gpu->pdev->dev,
+		"cx vote holders: adreno-smmu %s usage %d, gmu-cxpd %s usage %d, gmu %s, gpu %s usage %d\n",
+		a6xx_rpm_status(smmu),
+		smmu ? atomic_read(&smmu->power.usage_count) : 0,
+		a6xx_rpm_status(gmu->cxpd),
+		gmu->cxpd ? atomic_read(&gmu->cxpd->power.usage_count) : 0,
+		a6xx_rpm_status(gmu->dev),
+		a6xx_rpm_status(&gpu->pdev->dev),
+		atomic_read(&gpu->pdev->dev.power.usage_count));
+
+	if (a6xx_rpm_pinned(&gpu->pdev->dev) || a6xx_rpm_pinned(gmu->dev) ||
+	    a6xx_rpm_pinned(smmu))
+		dev_err(&gpu->pdev->dev,
+			"runtime PM disabled from userspace (power/control=on); recovery cannot drop those CX votes\n");
+}
+
 static void a6xx_recover(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -1623,8 +1667,10 @@ static void a6xx_recover(struct msm_gpu *gpu)
 	/* And the final one from recover worker */
 	pm_runtime_put_sync(&gpu->pdev->dev);
 
-	if (!wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(1000)))
+	if (!wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(1000))) {
 		DRM_DEV_ERROR(&gpu->pdev->dev, "cx gdsc didn't collapse\n");
+		a6xx_dump_cx_holders(gpu, gmu);
+	}
 
 	dev_pm_genpd_remove_notifier(gmu->cxpd);
 

@@ -17,6 +17,7 @@
 #endif
 
 #include "msm_drv.h"
+#include "msm_gpu.h"
 #include "msm_gpu_trace.h"
 #include "msm_mmu.h"
 
@@ -811,6 +812,12 @@ struct msm_mmu *msm_iommu_gpu_new(struct device *dev, struct msm_gpu *gpu, unsig
 		const struct io_pgtable_cfg *cfg =
 			adreno_smmu->get_ttbr1_cfg(adreno_smmu->cookie);
 		size_t tblsz = get_tblsz(cfg);
+
+		/*
+		 * Keep the SMMU device pointer so a6xx can read its runtime-PM
+		 * state and usage count for the CX collapse-timeout log only.
+		 */
+		gpu->smmu_dev = cfg->iommu_dev;
 
 		iommu->pt_cache =
 			kmem_cache_create("msm-mmu-pt", tblsz, tblsz, 0, NULL);
