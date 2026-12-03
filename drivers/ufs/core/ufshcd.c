@@ -300,6 +300,9 @@ static const struct ufs_dev_quirk ufs_fixups[] = {
 		   UFS_DEVICE_QUIRK_HOST_PA_TACTIVATE |
 		   UFS_DEVICE_QUIRK_PA_HIBER8TIME |
 		   UFS_DEVICE_QUIRK_RECOVERY_FROM_DL_NAC_ERRORS },
+	{ .wmanufacturerid = UFS_VENDOR_SAMSUNG,
+	  .model = "KLUDG4UHDB-B2D1",
+	  .quirk = UFS_DEVICE_QUIRK_NO_WRITE_BOOSTER },
 	{ .wmanufacturerid = UFS_VENDOR_SKHYNIX,
 	  .model = UFS_ANY_MODEL,
 	  .quirk = UFS_DEVICE_QUIRK_HOST_PA_SAVECONFIGTIME },
@@ -8564,6 +8567,9 @@ static void ufshcd_wb_probe(struct ufs_hba *hba, const u8 *desc_buf)
 
 	if (!ufshcd_is_wb_allowed(hba))
 		return;
+
+	if (hba->dev_quirks & UFS_DEVICE_QUIRK_NO_WRITE_BOOSTER)
+		goto wb_disabled;
 
 	/*
 	 * Probe WB only for UFS-2.2 and UFS-3.1 (and later) devices or
