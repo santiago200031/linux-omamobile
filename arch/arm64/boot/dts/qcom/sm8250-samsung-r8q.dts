@@ -35,6 +35,36 @@
 	qcom,msm-id = <QCOM_ID_SM8250 0x20001>;
 	qcom,board-id = <0x08 0x06>;
 
+	cam_tele_ldo: regulator-cam-tele-ldo {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_tele_ldo";
+		gpio = <&tlmm 135 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+	};
+
+	cam_uw_ldo: regulator-cam-uw-ldo {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_uw_ldo";
+		gpio = <&tlmm 33 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+	};
+
+	fingerprint_sensor: fingerprint {
+		compatible = "goodix,gw9558";
+		pinctrl-names = "default";
+		pinctrl-0 = <&fps_rst_default>, <&fps_ldo_default>;
+		power-gpios = <&tlmm 67 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 131 GPIO_ACTIVE_HIGH>;
+		goodix,chip-id = "GW9558";
+		goodix,position = "11.41,0.00,9.10,9.10,14.80,14.80,12.00,12.00,5.00";
+		goodix,model-info = "G781";
+		goodix,rb = "525,215,-1,FFFFFF";
+		spi-max-frequency = <25000000>;
+		status = "okay";
+	};
+
 reserved-memory {
 	xbl_aop_mem: memory@80603000 {
 		reg = <0x0 0x80603000 0x0 0x25d000>;
@@ -474,11 +504,18 @@ reserved-memory {
 		/*
 		 * Integrated MUIC/USBC block (I2C companion at 0x25).
 		 * Provides USB cable detection via extcon and OTG VBUS boost.
-		 * Disabled by default; enable via overlay for OTG testing.
 		 */
 		max77705_muic: muic {
 			compatible = "maxim,max77705-muic";
-			status = "disabled";
+			interrupt-parent = <&max77705>;
+			interrupts = <3>;
+			status = "okay";
+
+			port {
+				max77705_muic_ep: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs_out>;
+				};
+			};
 		};
 	};
 
@@ -488,6 +525,7 @@ reserved-memory {
 		monitored-battery = <&battery>;
 		interrupt-parent = <&max77705>;
 		interrupts = <0>;
+		extcon = <&max77705_muic>;
 	};
 
 	fuel-gauge@36 {
@@ -843,6 +881,18 @@ reserved-memory {
 		bias-disable;
 	};
 
+	fps_ldo_default: fps-ldo-default-state {
+		pins = "gpio67";
+		function = "gpio";
+		bias-pull-down;
+	};
+
+	fps_rst_default: fps-rst-default-state {
+		pins = "gpio131";
+		function = "gpio";
+		bias-pull-down;
+	};
+
 	tert_tdm_active: tert-tdm-active-state {
 		sck-pins {
 			pins = "gpio133";
@@ -1085,4 +1135,122 @@ reserved-memory {
 
 	vdda-phy-supply = <&vreg_l5a_0p88>;
 	vdda-pll-supply = <&vreg_l9a_1p2>;
+
+	ports {
+		port@1 {
+			csiphy1_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&s5k3l6_out>;
+			};
+		};
+
+		port@2 {
+			csiphy2_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&hi847_out>;
+			};
+		};
+	};
+};
+
+&i2c10 {
+	status = "okay";
+
+	hi847: camera@21 {
+		compatible = "hynix,hi847";
+		reg = <0x21>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		clock-names = "cam_clk";
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK_SRC>;
+		assigned-clock-rates = <19200000>;
+
+		vddio-supply = <&vreg_l7c_1p8>;
+		vdda-supply = <&cam_tele_ldo>;
+		vddd-supply = <&cam_tele_ldo>;
+		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk3_default &cam_tele_active>;
+
+		orientation = <1>;
+		rotation = <270>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		port {
+			hi847_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <400000000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+&i2c2 {
+	status = "okay";
+
+	s5k3l6: camera@2d {
+		compatible = "samsung,s5k3l6";
+		reg = <0x2d>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK_SRC>;
+		assigned-clock-rates = <19200000>;
+
+		vddio-supply = <&vreg_l7c_1p8>;
+		vdda-supply = <&cam_uw_ldo>;
+		vddd-supply = <&cam_uw_ldo>;
+		reset-gpios = <&tlmm 125 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk1_default &cam_uw_active>;
+
+		orientation = <1>;
+		rotation = <270>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		port {
+			s5k3l6_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <600000000>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+};
+
+/* Modem: MBI over the interrupt controller, MSI for the PCIe link. */
+&intc {
+	msi-controller;
+	mbi-alias = <0x0 0x17a10000>;
+	mbi-ranges = <864 32>;
+};
+
+&pcie2 {
+	msi-parent = <&intc>;
+};
+
+/* USB-C: OTG role switching with the MAX77705 MUIC as cable detector. */
+&usb_1_dwc3 {
+	dr_mode = "otg";
+};
+
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&max77705_muic_ep>;
+};
+
+/* Fingerprint: QSEECOM userspace interface region (secapp). */
+&soc {
+	qseecom: qseecom@82400000 {
+		compatible = "qcom,qseecom";
+		reg = <0x0 0x82400000 0x0 0x3a00000>;
+		status = "okay";
+	};
+};
+
+&scm {
+	qcom,appsbl-qseecom-support;
 };
