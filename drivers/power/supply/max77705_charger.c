@@ -33,6 +33,7 @@ static const struct regmap_config max77705_chg_regmap_config = {
 static enum power_supply_property max77705_charger_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_HEALTH,
@@ -417,6 +418,21 @@ static int max77705_chg_get_property(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
 		return max77705_get_online(regmap, &val->intval);
+	case POWER_SUPPLY_PROP_USB_TYPE: {
+		int is_online;
+		int ret = max77705_get_online(regmap, &is_online);
+
+		if (ret)
+			return ret;
+
+		/*
+		 * The charger has no cable type detection register; any
+		 * valid input is reported as a Standard Downstream Port.
+		 */
+		val->intval = is_online ? POWER_SUPPLY_USB_TYPE_SDP :
+				      POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		break;
+	}
 	case POWER_SUPPLY_PROP_PRESENT:
 		return max77705_check_battery(chg, &val->intval);
 	case POWER_SUPPLY_PROP_STATUS:
@@ -490,6 +506,8 @@ static int max77705_property_is_writeable(struct power_supply *psy,
 static const struct power_supply_desc max77705_charger_psy_desc = {
 	.name = "max77705-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
+	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
+		     BIT(POWER_SUPPLY_USB_TYPE_SDP),
 	.properties = max77705_charger_props,
 	.property_is_writeable = max77705_property_is_writeable,
 	.num_properties = ARRAY_SIZE(max77705_charger_props),
