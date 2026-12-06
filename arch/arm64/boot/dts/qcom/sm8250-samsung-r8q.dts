@@ -695,9 +695,6 @@ reserved-memory {
 		 <&gcc GCC_DISP_SF_AXI_CLK>,
 		 <&dispcc DISP_CC_MDSS_VSYNC_CLK>,
 		 <&dispcc DISP_CC_MDSS_MDP_CLK>,
-		 <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
-		 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
-		 <&dispcc DISP_CC_MDSS_PCLK0_CLK>,
 		 <&dispcc DISP_CC_MDSS_ESC0_CLK>;
 	power-domains = <&dispcc MDSS_GDSC>;
 };
