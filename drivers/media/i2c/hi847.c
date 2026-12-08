@@ -2140,13 +2140,21 @@ static const struct hi847_link_freq_config link_freq_configs[] = {
 	}
 };
 
+/*
+ * Register 0x0206 (0x033C = 828) counts 72 MHz internal SCLKs (11.50 us/line).
+ * Express llp at each mode's MIPI pixel rate (828 * pixel_rate / 72 MHz) so
+ * HBLANK stays non-negative and libcamera's line duration matches 30/60 fps.
+ */
+#define HI847_LLP_PIXEL_CLK_400M	3680
+#define HI847_LLP_PIXEL_CLK_200M	1840
+
 static const struct hi847_mode supported_modes[] = {
 	{
 		.width = 3264,
 		.height = 2448,
 		.fll_def = HI847_FLL_30FPS,
 		.fll_min = HI847_FLL_30FPS_MIN,
-		.llp = 0x033C,
+		.llp = HI847_LLP_PIXEL_CLK_400M,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_3264x2448_regs),
 			.regs = mode_3264x2448_regs,
@@ -2158,7 +2166,7 @@ static const struct hi847_mode supported_modes[] = {
 		.height = 1224,
 		.fll_def = HI847_FLL_60FPS,
 		.fll_min = HI847_FLL_60FPS_MIN,
-		.llp = 0x033C,
+		.llp = HI847_LLP_PIXEL_CLK_200M,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1632x1224_regs),
 			.regs = mode_1632x1224_regs,
